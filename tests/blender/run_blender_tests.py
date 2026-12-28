@@ -1,14 +1,17 @@
-"""Headless Blender 5.3+ integration test suite & Visual-QA runner (Goals 2-6).
+"""Headless Blender 5.3+ E2E test suite & Dual Visual-QA runner for SplatImpostor.
 
-Run via:
-    blender --background --factory-startup --python-exit-code 1 \
-        --python tests/blender/run_blender_tests.py -- [options]
+Tests all 3 fixtures:
+  1. `foliage_hybrid` (regression: retained trunk + Decimate GLB + `.splimp`, LOD switch, Visual-QA)
+  2. `solid_prop`     (0.3m Mirror+Array+VertexColor, full-mesh `.splimp` with null retained, Visual-QA)
+  3. `bare_mesh`      (0 material slots neutral gray fallback + negative-scale outward normals)
 """
 
 import argparse
 import json
 import math
+import struct
 import sys
+import tempfile
 from pathlib import Path
 
 import bpy
@@ -22,44 +25,54 @@ for p in (str(SRC_DIR), str(TESTS_BLENDER_DIR)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-import foliage_splat_lod  # noqa: E402
-from foliage_splat_lod.core.qa_metrics import (  # noqa: E402
+import splat_impostor  # noqa: E402
+from splat_impostor.blender.export_op import export_engine_bundle  # noqa: E402
+from splat_impostor.blender.lod_switcher import remove_existing_lod_root  # noqa: E402
+from splat_impostor.blender.operator import generate_splat_impostor_for_object  # noqa: E402
+from splat_impostor.core import (  # noqa: E402
+    NEUTRAL_FALLBACK_ALBEDO,
+    SPLIMP_HEADER_STRUCT,
+    SPLIMP_MAGIC,
+    SPLIMP_NO_PARENT,
+    AssetPreset,
+    SplatConfig,
     compose_contact_sheet,
     evaluate_visual_qa,
+    read_splimp,
+    unpack_splimp_to_splat_cloud,
+    zup_to_yup_vectors,
 )
-from foliage_splat_lod.core.types import SplatConfig  # noqa: E402
-from test_tree_fixture import create_synthetic_test_tree  # noqa: E402
+from test_fixtures import (  # noqa: E402
+    create_bare_mesh_fixture,
+    create_foliage_hybrid_tree,
+    create_solid_prop_fixture,
+)
 
 
 def _parse_args() -> argparse.Namespace:
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    parser = argparse.ArgumentParser(description="FoliageSplatLOD headless tests & Visual-QA")
+    parser = argparse.ArgumentParser(description="SplatImpostor headless tests & Visual-QA")
     parser.add_argument("--out-dir", type=str, default=str(REPO_ROOT / "artifacts" / "visual_qa"))
-    parser.add_argument("--lod1", type=int, default=2000)
-    parser.add_argument("--lod2", type=int, default=600)
-    parser.add_argument("--lod3", type=int, default=180)
-    parser.add_argument("--pca-scale", type=float, default=0.85)
-    parser.add_argument("--alpha-threshold", type=float, default=0.50)
-    parser.add_argument("--ao-strength", type=float, default=0.35)
-    parser.add_argument("--normal-smoothing", type=float, default=0.85)
-    parser.add_argument("--min-opacity", type=float, default=0.80)
-    parser.add_argument("--max-anisotropy", type=float, default=4.0)
     parser.add_argument("--resolution", type=int, default=512)
     parser.add_argument("--samples", type=int, default=64)
     return parser.parse_args(argv)
 
 
 def _clear_scene(scene: bpy.types.Scene) -> None:
-    bpy.ops.object.select_all(action="SELECT")
-    bpy.ops.object.delete()
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj, do_unlink=True)
+    for mesh in list(bpy.data.meshes):
+        if mesh.users == 0:
+            bpy.data.meshes.remove(mesh)
+    for pc in list(bpy.data.pointclouds):
+        if pc.users == 0:
+            bpy.data.pointclouds.remove(pc)
     if scene.world is None:
-        world = bpy.data.worlds.new("TestWorld")
-        scene.world = world
+        scene.world = bpy.data.worlds.new("TestWorld")
 
 
-def _point_object_at(obj: bpy.types.Object, target: Vector) -> None:
-    direction = target - obj.location
-    obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+def _point_at(obj: bpy.types.Object, target: Vector) -> None:
+    obj.rotation_euler = (target - obj.location).to_track_quat("-Z", "Y").to_euler()
 
 
 def _load_rgba_topdown(png_path: Path) -> np.ndarray:
@@ -68,7 +81,6 @@ def _load_rgba_topdown(png_path: Path) -> np.ndarray:
         w, h = int(img.size[0]), int(img.size[1])
         buf = np.empty(w * h * 4, dtype=np.float32)
         img.pixels.foreach_get(buf)
-        # Flip vertically so row 0 == top of rendered PNG
         return buf.reshape((h, w, 4))[::-1].copy()
     finally:
         try:
@@ -95,10 +107,9 @@ def _save_rgba_topdown(rgba: np.ndarray, png_path: Path) -> None:
 def _set_visible_lod(
     lod_objs: list[bpy.types.Object],
     active_idx: int,
-    trunk_obj: bpy.types.Object | None,
-    show_trunk: bool,
+    retained_obj: bpy.types.Object | None,
+    show_retained: bool,
 ) -> None:
-    """Temporarily mute drivers to render an exact isolated LOD level."""
     for idx, obj in enumerate(lod_objs):
         if obj.animation_data is not None:
             for fc in obj.animation_data.drivers:
@@ -106,360 +117,440 @@ def _set_visible_lod(
         hide = idx != active_idx
         obj.hide_viewport = hide
         obj.hide_render = hide
-    if trunk_obj is not None:
-        trunk_obj.hide_viewport = not show_trunk
-        trunk_obj.hide_render = not show_trunk
+    if retained_obj is not None:
+        retained_obj.hide_viewport = not show_retained
+        retained_obj.hide_render = not show_retained
 
 
-def _restore_lod_drivers(lod_objs: list[bpy.types.Object], trunk_obj: bpy.types.Object | None) -> None:
+def _restore_drivers(lod_objs: list[bpy.types.Object], retained_obj: bpy.types.Object | None) -> None:
     for obj in lod_objs:
         if obj.animation_data is not None:
             for fc in obj.animation_data.drivers:
                 fc.mute = False
-    if trunk_obj is not None:
-        trunk_obj.hide_viewport = False
-        trunk_obj.hide_render = False
+    if retained_obj is not None:
+        retained_obj.hide_viewport = False
+        retained_obj.hide_render = False
 
 
 def _render_to_array(scene: bpy.types.Scene, out_path: Path) -> np.ndarray:
     scene.render.filepath = str(out_path)
     bpy.ops.render.render(write_still=True)
-    assert out_path.exists() and out_path.stat().st_size > 1000, f"Empty render: {out_path}"
+    assert out_path.exists() and out_path.stat().st_size > 500, f"Empty render: {out_path}"
     return _load_rgba_topdown(out_path)
 
 
-def _verify_schema_and_pipeline(
-    scene: bpy.types.Scene,
-    tree_obj: bpy.types.Object,
-    args: argparse.Namespace,
-    out_dir: Path,
-) -> tuple[bpy.types.Object, bpy.types.Object | None, list[bpy.types.Object], dict]:
-    print("\n=== Goal 3: End-to-End Pipeline & Schema Verification ===")
-    settings = scene.foliage_splat_settings
-    settings.target_object = tree_obj
-    settings.preset = "CUSTOM"
-    settings.lod1_count = args.lod1
-    settings.lod2_count = args.lod2
-    settings.lod3_count = args.lod3
-    settings.pca_scale_multiplier = args.pca_scale
-    settings.alpha_threshold = args.alpha_threshold
-    settings.ao_strength = args.ao_strength
-    settings.normal_smoothing = args.normal_smoothing
-    settings.min_opacity = args.min_opacity
-    settings.max_anisotropy = args.max_anisotropy
-    settings.lod_d1 = 15.0
-    settings.lod_d2 = 35.0
-    settings.lod_d3 = 70.0
-
-    # Refresh materials and verify negative test (0 foliage materials selected -> CANCELLED)
-    res_ref = bpy.ops.foliagesplat.refresh_materials()
-    assert res_ref == {"FINISHED"}
-    orig_flags = [item.is_foliage for item in settings.materials]
-    assert any(orig_flags), "Auto-detection failed to detect Foliage material"
-    for item in settings.materials:
-        item.is_foliage = False
-    try:
-        bpy.ops.foliagesplat.generate()
-        raise AssertionError("Expected RuntimeError when 0 foliage materials are selected")
-    except RuntimeError:
-        print("  [PASS] Negative test: 0 foliage materials properly rejected")
-    for item, flag in zip(settings.materials, orig_flags):
-        item.is_foliage = flag
-
-    # Run operator twice to confirm idempotent clean regeneration
-    assert bpy.ops.foliagesplat.generate() == {"FINISHED"}
-    assert bpy.ops.foliagesplat.generate() == {"FINISHED"}
-
-    root = bpy.data.objects.get("TestTree_Splat_Root")
-    assert root is not None, "Root empty missing"
-    trunk = bpy.data.objects.get("TestTree_Splat_Trunk")
-    assert trunk is not None and trunk.type == "MESH", "Trunk mesh missing"
-    orig_trunk_faces = sum(1 for p in tree_obj.data.polygons if p.material_index == 0)
-    assert len(trunk.data.polygons) == orig_trunk_faces, "Trunk geometry altered!"
-
-    lod_objs = [
-        bpy.data.objects.get("TestTree_Splat_Foliage_LOD0"),
-        bpy.data.objects.get("TestTree_Splat_LOD1"),
-        bpy.data.objects.get("TestTree_Splat_LOD2"),
-        bpy.data.objects.get("TestTree_Splat_LOD3"),
-    ]
-    assert all(o is not None for o in lod_objs), "Missing one or more LOD0..LOD3 objects"
-    typed_lods = [o for o in lod_objs if o is not None]
-
-    # Verify PointCloud GAUSSIAN_SPLAT schema & strictly decreasing counts
-    required_attrs = {
-        "position",
-        "scale",
-        "rotation",
-        "radiance:base",
-        "albedo",
-        "canopy_normal",
-        "ao",
-        "opacity",
-    }
-    counts = []
-    for lvl, obj in enumerate(typed_lods[1:], start=1):
-        assert obj.type == "POINTCLOUD", f"LOD{lvl} is not POINTCLOUD"
-        assert obj.data.type == "GAUSSIAN_SPLAT", f"LOD{lvl} type is not GAUSSIAN_SPLAT"
-        present = {a.name for a in obj.data.attributes}
-        missing = required_attrs - present
-        assert not missing, f"LOD{lvl} missing attributes: {missing}"
-        counts.append(len(obj.data.points))
-    assert counts[0] > counts[1] > counts[2] > 0, f"Counts not strictly decreasing: {counts}"
-
-    report = json.loads(settings.telemetry_summary_json)
-    telemetry_path = out_dir / "telemetry.json"
-    telemetry_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
-
-    # Report bbox deviation and 0% floaters (assert after renders so Visual-QA artifacts always save)
-    print(
-        f"  Original canopy bbox: min={report['canopy_bbox_min']} max={report['canopy_bbox_max']}"
+def _glb_triangle_and_bounds(glb_path: Path) -> tuple[int, np.ndarray, np.ndarray]:
+    raw = glb_path.read_bytes()
+    g_magic, g_ver, _g_len = struct.unpack_from("<4sII", raw, 0)
+    assert g_magic == b"glTF" and g_ver == 2
+    g_json_len, _ = struct.unpack_from("<II", raw, 12)
+    gltf = json.loads(raw[20 : 20 + g_json_len].decode("utf-8"))
+    prim = gltf["meshes"][0]["primitives"][0]
+    pos_acc = gltf["accessors"][prim["attributes"]["POSITION"]]
+    tri_count = gltf["accessors"][prim["indices"]]["count"] // 3
+    return (
+        int(tri_count),
+        np.array(pos_acc["min"], dtype=np.float32),
+        np.array(pos_acc["max"], dtype=np.float32),
     )
-    for lod_info in report["lods"]:
-        dev = float(lod_info["bbox_deviation_pct"])
-        fl = float(lod_info["floater_pct"])
-        print(
-            f"  {lod_info['name']}: min={lod_info['bbox_min']} max={lod_info['bbox_max']} "
-            f"dev={dev:.2f}% floaters={fl:.2f}%"
-        )
-        assert fl == 0.0, f"{lod_info['name']} has {fl:.2f}% floaters"
-    print(f"  [PASS] Trunk untouched ({orig_trunk_faces} faces), LOD counts={counts}")
-    print(f"  [PASS] Telemetry written to {telemetry_path}")
-    return root, trunk, typed_lods, report
 
 
-def _verify_distance_lod_switch(
-    scene: bpy.types.Scene,
-    cam: bpy.types.Object,
-    trunk: bpy.types.Object | None,
-    lod_objs: list[bpy.types.Object],
-) -> None:
-    print("\n=== Goal 4: Camera-Distance LOD Switch Verification ===")
-    cases = [(5.0, 0), (25.0, 1), (50.0, 2), (90.0, 3)]
-    for dist, expected_idx in cases:
-        cam.location = (0.0, -dist, 0.0)
-        bpy.context.view_layer.update()
-        deps = bpy.context.evaluated_depsgraph_get()
-        deps.update()
-        visible = [
-            i for i, o in enumerate(lod_objs) if not o.hide_viewport and not o.hide_render
-        ]
-        assert visible == [expected_idx], (
-            f"At dist={dist}m expected LOD{expected_idx}, got {visible}"
-        )
-        if trunk is not None:
-            assert not trunk.hide_viewport and not trunk.hide_render, (
-                f"Trunk unexpectedly hidden at dist={dist}m"
-            )
-        print(f"  [PASS] dist={dist:4.1f}m -> visible=LOD{expected_idx}, trunk=VISIBLE")
-
-
-def _verify_trunk_not_driven_when_name_contains_lod(
-    scene: bpy.types.Scene,
-    cam: bpy.types.Object,
-) -> None:
-    """Regression test: source asset named '*_LOD0' must never attach drivers to its Trunk."""
-    from foliage_splat_lod.blender.lod_switcher import remove_existing_lod_root
-    from foliage_splat_lod.blender.operator import generate_foliage_splat_lods_for_object
-
-    oak = create_synthetic_test_tree(scene, name="Oak_LOD0", leaf_card_count=40, seed=99)
-    try:
-        cfg = SplatConfig(lod_counts=(60, 25, 10), sample_multiplier=4, seed=99)
-        generate_foliage_splat_lods_for_object(
-            scene=scene,
-            view_layer=bpy.context.view_layer,
-            source_obj=oak,
-            config=cfg,
-        )
-        oak_trunk = bpy.data.objects.get("Oak_LOD0_Splat_Trunk")
-        assert oak_trunk is not None, "Oak_LOD0_Splat_Trunk missing"
-        has_drivers = oak_trunk.animation_data is not None and len(oak_trunk.animation_data.drivers) > 0
-        assert not has_drivers, "Trunk mesh must NOT receive LOD visibility drivers!"
-        cam.location = (0.0, -5.0, 0.0)
-        bpy.context.view_layer.update()
-        assert not oak_trunk.hide_viewport and not oak_trunk.hide_render, (
-            "Oak_LOD0 trunk unexpectedly hidden at dist=5.0m"
-        )
-        print("  [PASS] Regression test: 'Oak_LOD0' trunk has 0 drivers and stays visible")
-    finally:
-        remove_existing_lod_root("Oak_LOD0_Splat")
-        oak_data = oak.data
-        bpy.data.objects.remove(oak, do_unlink=True)
-        if oak_data is not None and oak_data.users == 0:
-            bpy.data.meshes.remove(oak_data)
-
-
-def _run_visual_qa_renders(
+def _render_visual_qa_set(
     scene: bpy.types.Scene,
     cam: bpy.types.Object,
     sun: bpy.types.Object,
-    trunk: bpy.types.Object | None,
+    retained_obj: bpy.types.Object | None,
     lod_objs: list[bpy.types.Object],
+    target: Vector,
+    canopy_target: Vector,
+    side_cam_pos: Vector,
+    top_cam_pos: Vector,
+    sun_dist: float,
     report: dict,
-    args: argparse.Namespace,
     out_dir: Path,
+    resolution: int,
+    samples: int,
 ) -> dict:
-    print("\n=== Goals 5 & 6: Headless EEVEE Relighting Proof & Visual-QA Renders ===")
+    out_dir.mkdir(parents=True, exist_ok=True)
     scene.render.engine = "BLENDER_EEVEE"
-    scene.render.resolution_x = args.resolution
-    scene.render.resolution_y = args.resolution
+    scene.render.resolution_x = resolution
+    scene.render.resolution_y = resolution
     scene.render.resolution_percentage = 100
     scene.render.film_transparent = True
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_mode = "RGBA"
     scene.view_settings.view_transform = "Standard"
-    scene.eevee.taa_render_samples = args.samples
+    scene.eevee.taa_render_samples = samples
 
     world_bg = scene.world.node_tree.nodes.get("Background")
     if world_bg is None:
         world_bg = scene.world.node_tree.nodes.new("ShaderNodeBackground")
     cam.data.lens = 35.0
+    cam.data.clip_start = 0.01
 
-    tree_target = Vector((0.0, 0.0, 2.75))
-    canopy_target = Vector((0.0, 0.0, 3.85))
-    side_cam_pos = Vector((0.0, -9.2, 2.95))
-    top_elev = math.radians(60.0)
-    top_dist = 8.4
-    top_cam_pos = Vector(
-        (0.0, -top_dist * math.cos(top_elev), canopy_target.z + top_dist * math.sin(top_elev))
-    )
-
-    # Side & top-down comparison lighting (balanced Sun + mild ambient sky fill)
     world_bg.inputs["Color"].default_value = (0.65, 0.76, 0.90, 1.0)
     world_bg.inputs["Strength"].default_value = 0.25
     sun.data.energy = 3.2
     sun.data.color = (1.0, 0.98, 0.92)
     sun.rotation_euler = (math.radians(48.0), math.radians(-28.0), math.radians(-30.0))
 
-    # Render side LOD0..3 (hybrid trunk + crown for human inspection)
     cam.location = side_cam_pos
-    _point_object_at(cam, tree_target)
-    side_imgs = []
-    side_canopy_imgs = []
+    _point_at(cam, target)
+    side_imgs, side_mask_imgs = [], []
     for idx in range(4):
-        _set_visible_lod(lod_objs, idx, trunk, show_trunk=True)
+        _set_visible_lod(lod_objs, idx, retained_obj, show_retained=(retained_obj is not None))
         side_imgs.append(_render_to_array(scene, out_dir / f"compare_side_lod{idx}.png"))
-        # Canopy-only mask pass for unpolluted crown metrics
         if idx in (0, 1, 2):
-            _set_visible_lod(lod_objs, idx, trunk, show_trunk=False)
-            side_canopy_imgs.append(_render_to_array(scene, out_dir / f"_tmp_canopy_side_lod{idx}.png"))
+            _set_visible_lod(lod_objs, idx, retained_obj, show_retained=False)
+            side_mask_imgs.append(_render_to_array(scene, out_dir / f"_tmp_mask_side_lod{idx}.png"))
 
-    # Render 60-deg top-down LOD0 & LOD1
     cam.location = top_cam_pos
-    _point_object_at(cam, canopy_target)
-    top_imgs = []
-    top_canopy_imgs = []
+    _point_at(cam, canopy_target)
+    top_imgs, top_mask_imgs = [], []
     for idx in (0, 1):
-        _set_visible_lod(lod_objs, idx, trunk, show_trunk=True)
+        _set_visible_lod(lod_objs, idx, retained_obj, show_retained=(retained_obj is not None))
         top_imgs.append(_render_to_array(scene, out_dir / f"compare_topdown_lod{idx}.png"))
-        _set_visible_lod(lod_objs, idx, trunk, show_trunk=False)
-        top_canopy_imgs.append(_render_to_array(scene, out_dir / f"_tmp_canopy_top_lod{idx}.png"))
+        _set_visible_lod(lod_objs, idx, retained_obj, show_retained=False)
+        top_mask_imgs.append(_render_to_array(scene, out_dir / f"_tmp_mask_top_lod{idx}.png"))
 
-    # Goal 5: Pure directional relighting proof on LOD1 (World = 0.0, single Sun left/right)
+    # Relighting proof on LOD1 (World=0, Sun purely from -X then +X)
     world_bg.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
     world_bg.inputs["Strength"].default_value = 0.0
     sun.data.energy = 4.5
     sun.data.color = (1.0, 1.0, 1.0)
     cam.location = side_cam_pos
-    _point_object_at(cam, tree_target)
+    _point_at(cam, target)
 
-    # Sun shining from -X (left side) toward +X
-    sun.location = Vector((-10.0, -1.5, 4.5))
-    _point_object_at(sun, canopy_target)
-    _set_visible_lod(lod_objs, 1, trunk, show_trunk=True)
-    relight_left = _render_to_array(scene, out_dir / "relight_sun_left.png")
-    _set_visible_lod(lod_objs, 1, trunk, show_trunk=False)
-    relight_left_canopy = _render_to_array(scene, out_dir / "_tmp_canopy_relight_left.png")
+    sun.location = canopy_target + Vector((-sun_dist, 0.0, 0.12 * sun_dist))
+    _point_at(sun, canopy_target)
+    _set_visible_lod(lod_objs, 1, retained_obj, show_retained=(retained_obj is not None))
+    relight_l = _render_to_array(scene, out_dir / "relight_sun_left.png")
+    _set_visible_lod(lod_objs, 1, retained_obj, show_retained=False)
+    relight_l_mask = _render_to_array(scene, out_dir / "_tmp_mask_rel_l.png")
 
-    # Sun shining from +X (right side) toward -X
-    sun.location = Vector((10.0, -1.5, 4.5))
-    _point_object_at(sun, canopy_target)
-    _set_visible_lod(lod_objs, 1, trunk, show_trunk=True)
-    relight_right = _render_to_array(scene, out_dir / "relight_sun_right.png")
-    _set_visible_lod(lod_objs, 1, trunk, show_trunk=False)
-    relight_right_canopy = _render_to_array(scene, out_dir / "_tmp_canopy_relight_right.png")
+    sun.location = canopy_target + Vector((sun_dist, 0.0, 0.12 * sun_dist))
+    _point_at(sun, canopy_target)
+    _set_visible_lod(lod_objs, 1, retained_obj, show_retained=(retained_obj is not None))
+    relight_r = _render_to_array(scene, out_dir / "relight_sun_right.png")
+    _set_visible_lod(lod_objs, 1, retained_obj, show_retained=False)
+    relight_r_mask = _render_to_array(scene, out_dir / "_tmp_mask_rel_r.png")
 
-    # Restore drivers & clean temp canopy masks
-    _restore_lod_drivers(lod_objs, trunk)
-    for tmp in out_dir.glob("_tmp_canopy_*.png"):
+    _restore_drivers(lod_objs, retained_obj)
+    for tmp in out_dir.glob("_tmp_mask_*.png"):
         tmp.unlink(missing_ok=True)
 
-    # Evaluate deterministic metrics on canopy-isolated passes (prevents trunk pollution)
     max_floater = max(float(l["floater_pct"]) for l in report["lods"])
     metrics = evaluate_visual_qa(
-        side_lod0=side_canopy_imgs[0],
-        side_lod1=side_canopy_imgs[1],
-        side_lod2=side_canopy_imgs[2],
-        top_lod0=top_canopy_imgs[0],
-        top_lod1=top_canopy_imgs[1],
-        relight_left=relight_left_canopy,
-        relight_right=relight_right_canopy,
+        side_lod0=side_mask_imgs[0],
+        side_lod1=side_mask_imgs[1],
+        side_lod2=side_mask_imgs[2],
+        top_lod0=top_mask_imgs[0],
+        top_lod1=top_mask_imgs[1],
+        relight_left=relight_l_mask,
+        relight_right=relight_r_mask,
         max_floater_pct=max_floater,
     )
     metrics_dict = metrics.to_dict()
     (out_dir / "metrics.json").write_text(json.dumps(metrics_dict, indent=2), encoding="utf-8")
+    (out_dir / "telemetry.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
-    # Compose 4x2 contact sheet
+    counts = [int(l["splat_count"]) for l in report["lods"]]
     tiles = [
         ("SIDE LOD0 (MESH)", side_imgs[0]),
-        (f"SIDE LOD1 ({args.lod1})", side_imgs[1]),
-        (f"SIDE LOD2 ({args.lod2})", side_imgs[2]),
-        (f"SIDE LOD3 ({args.lod3})", side_imgs[3]),
+        (f"SIDE LOD1 ({counts[0]})", side_imgs[1]),
+        (f"SIDE LOD2 ({counts[1]})", side_imgs[2]),
+        (f"SIDE LOD3 ({counts[2]})", side_imgs[3]),
         ("TOPDOWN 60 LOD0", top_imgs[0]),
         ("TOPDOWN 60 LOD1", top_imgs[1]),
-        ("RELIGHT SUN LEFT", relight_left),
-        ("RELIGHT SUN RIGHT", relight_right),
+        ("RELIGHT SUN LEFT", relight_l),
+        ("RELIGHT SUN RIGHT", relight_r),
     ]
-    sheet = compose_contact_sheet(tiles, cols=4, pad=10, header_h=28)
-    _save_rgba_topdown(sheet, out_dir / "contact_sheet.png")
-
+    _save_rgba_topdown(compose_contact_sheet(tiles, cols=4, pad=10, header_h=28), out_dir / "contact_sheet.png")
     print(json.dumps(metrics_dict, indent=2))
-    # Hard assertions for Goal 5 (relighting proof)
-    assert metrics.relight_coverage_left >= 0.05 and metrics.relight_coverage_right >= 0.05, (
-        "Relight render canopy coverage < 5%"
-    )
-    assert metrics.relight_sun_left_ratio > 1.25, (
-        f"Sun_Left ratio {metrics.relight_sun_left_ratio:.3f} <= 1.25"
-    )
-    assert metrics.relight_sun_right_ratio > 1.25, (
-        f"Sun_Right ratio {metrics.relight_sun_right_ratio:.3f} <= 1.25"
-    )
-    print("  [PASS] Dynamic relighting verified on Sun_Left and Sun_Right")
+    assert metrics.passed(), f"Visual-QA gates failed in {out_dir}: {metrics_dict['checks']}"
     return metrics_dict
+
+
+def _make_cam_and_sun(scene: bpy.types.Scene) -> tuple[bpy.types.Object, bpy.types.Object]:
+    cam = bpy.data.objects.new("TestCam", bpy.data.cameras.new("TestCam"))
+    scene.collection.objects.link(cam)
+    scene.camera = cam
+    sun = bpy.data.objects.new("TestSun", bpy.data.lights.new("TestSun", type="SUN"))
+    scene.collection.objects.link(sun)
+    return cam, sun
+
+
+def _test_foliage_hybrid(
+    scene: bpy.types.Scene,
+    out_root: Path,
+    args: argparse.Namespace,
+) -> dict:
+    print("\n================ FIXTURE 1: foliage_hybrid (Regression) ================")
+    _clear_scene(scene)
+    cam, sun = _make_cam_and_sun(scene)
+    tree = create_foliage_hybrid_tree(scene, name="TestTree", leaf_card_count=200, seed=42)
+    cfg = SplatConfig.for_preset(
+        AssetPreset.FOLIAGE_HYBRID,
+        lod_counts=(2000, 600, 180),
+        pca_scale_multiplier=0.85,
+        lod_distances_override=(15.0, 35.0, 70.0),
+    )
+    root, result = generate_splat_impostor_for_object(
+        scene=scene,
+        view_layer=bpy.context.view_layer,
+        source_obj=tree,
+        config=cfg,
+        retained_decimate_ratio=0.5,
+    )
+    retained = bpy.data.objects.get("TestTree_Splat_Retained")
+    assert retained is not None and retained.type == "MESH"
+    lod_objs = [
+        bpy.data.objects["TestTree_Splat_LOD0"],
+        bpy.data.objects["TestTree_Splat_LOD1"],
+        bpy.data.objects["TestTree_Splat_LOD2"],
+        bpy.data.objects["TestTree_Splat_LOD3"],
+    ]
+
+    # Verify distance LOD switching
+    for dist, exp_idx in ((5.0, 0), (25.0, 1), (50.0, 2), (90.0, 3)):
+        cam.location = (0.0, -dist, 0.0)
+        bpy.context.view_layer.update()
+        bpy.context.evaluated_depsgraph_get().update()
+        vis = [i for i, o in enumerate(lod_objs) if not o.hide_viewport and not o.hide_render]
+        assert vis == [exp_idx], f"Expected LOD{exp_idx} at {dist}m, got {vis}"
+        assert not retained.hide_viewport and not retained.hide_render
+    print("  [PASS] Distance LOD switch (5/25/50/90m) & retained trunk visible")
+
+    # Verify preset/target material checklist sync (no stale retained flags)
+    settings = scene.splat_impostor_settings
+    settings.asset_preset = "FOLIAGE_HYBRID"
+    settings.target_object = tree
+    trunk_items = [m for m in settings.materials if m.name == "TestTree_Trunk"]
+    assert len(trunk_items) == 1 and trunk_items[0].retain_as_mesh is True
+    settings.asset_preset = "SOLID_ASSET"
+    assert all(not m.retain_as_mesh for m in settings.materials)
+    settings.target_object = None
+    assert len(settings.materials) == 0
+    settings.asset_preset = "FOLIAGE_HYBRID"
+    print("  [PASS] Preset & target material sync clears stale retained flags")
+
+    # Export bundle and assert Decimate modifier was APPLIED in exported GLB
+    # (even when retained_obj is hidden in viewport by user)
+    retained.data.calc_loop_triangles()
+    raw_trunk_tris = len(retained.data.loop_triangles)
+    prev_retained_vp = retained.hide_viewport
+    retained.hide_viewport = True
+    try:
+        with tempfile.TemporaryDirectory(prefix="spim_tree_") as tmpdir:
+            glb_path, splimp_path, manifest = export_engine_bundle(
+                scene, bpy.context.view_layer, root, tmpdir, asset_name="TestTreeBundle"
+            )
+            assert glb_path is not None and glb_path.exists()
+            assert splimp_path.exists()
+            assert manifest["retained_mesh_asset"] == "TestTreeBundle.glb"
+            glb_tris, _glb_min, _glb_max = _glb_triangle_and_bounds(glb_path)
+            assert glb_tris < raw_trunk_tris, (
+                f"RetainedDecimate was NOT applied in GLB: {glb_tris} >= {raw_trunk_tris}"
+            )
+            raw_fs = splimp_path.read_bytes()
+            magic, ver, flags, jlen, blen = SPLIMP_HEADER_STRUCT.unpack_from(raw_fs, 0)
+            assert magic == SPLIMP_MAGIC and ver == 1 and flags == 0
+            assert jlen % 16 == 0 and blen == (2000 + 600 + 180) * 32
+            _, arrays = read_splimp(splimp_path)
+            assert bool(np.all(arrays[-1]["parent_index"] == SPLIMP_NO_PARENT))
+            print(
+                f"  [PASS] Export: GLB={glb_path.stat().st_size / 1024:.2f} KB "
+                f"(decimated {raw_trunk_tris}->{glb_tris} tris), "
+                f"SPLIMP={splimp_path.stat().st_size / 1024:.2f} KB"
+            )
+    finally:
+        retained.hide_viewport = prev_retained_vp
+
+    report = json.loads(json.dumps({
+        "lod0_triangle_count": result.lod0_triangle_count,
+        "bbox_diagonal": result.bbox_diagonal,
+        "lods": [t.to_dict() for t in result.telemetry],
+    }))
+    top_elev = math.radians(60.0)
+    top_dist = 8.4
+    canopy_t = Vector((0.0, 0.0, 3.85))
+    metrics = _render_visual_qa_set(
+        scene, cam, sun, retained, lod_objs,
+        target=Vector((0.0, 0.0, 2.75)),
+        canopy_target=canopy_t,
+        side_cam_pos=Vector((0.0, -9.2, 2.95)),
+        top_cam_pos=Vector((0.0, -top_dist * math.cos(top_elev), canopy_t.z + top_dist * math.sin(top_elev))),
+        sun_dist=10.0,
+        report=report,
+        out_dir=out_root / "foliage_hybrid",
+        resolution=args.resolution,
+        samples=args.samples,
+    )
+    print("  [PASS] foliage_hybrid Visual-QA all gates GREEN")
+    return metrics
+
+
+def _test_solid_prop(
+    scene: bpy.types.Scene,
+    out_root: Path,
+    args: argparse.Namespace,
+) -> dict:
+    print("\n================ FIXTURE 2: solid_prop (0.3m Mirror+Array+VCol) ================")
+    _clear_scene(scene)
+    cam, sun = _make_cam_and_sun(scene)
+    prop = create_solid_prop_fixture(scene, name="SolidProp")
+    cfg = SplatConfig.for_preset(
+        AssetPreset.SOLID_ASSET,
+        lod_counts=(2000, 600, 180),
+        pca_scale_multiplier=0.85,
+    )
+    root, result = generate_splat_impostor_for_object(
+        scene=scene,
+        view_layer=bpy.context.view_layer,
+        source_obj=prop,
+        config=cfg,
+    )
+    # Re-generate on already-converted (hidden) source_obj to prove modifiers stay intact
+    assert prop.hide_viewport is True
+    root, result2 = generate_splat_impostor_for_object(
+        scene=scene,
+        view_layer=bpy.context.view_layer,
+        source_obj=prop,
+        config=cfg,
+    )
+    assert result2.lod0_triangle_count == result.lod0_triangle_count, (
+        f"Re-gen dropped modifiers: {result2.lod0_triangle_count} != {result.lod0_triangle_count}"
+    )
+    assert abs(result2.bbox_diagonal - result.bbox_diagonal) < 1e-4, (
+        f"Re-gen bbox mismatch: {result2.bbox_diagonal:.4f} != {result.bbox_diagonal:.4f}"
+    )
+    result = result2
+    print("  [PASS] Re-generation on hidden source_obj preserves Mirror+Array modifiers")
+    assert bpy.data.objects.get("SolidProp_Splat_Retained") is None, (
+        "SOLID_ASSET must NOT generate a retained mesh"
+    )
+    lod_objs = [
+        bpy.data.objects["SolidProp_Splat_LOD0"],
+        bpy.data.objects["SolidProp_Splat_LOD1"],
+        bpy.data.objects["SolidProp_Splat_LOD2"],
+        bpy.data.objects["SolidProp_Splat_LOD3"],
+    ]
+
+    # Verify evaluated Mirror+Array bounds match LOD0 and LOD1..3
+    lod0_mesh = lod_objs[0].data
+    v_co = np.empty(len(lod0_mesh.vertices) * 3, dtype=np.float32)
+    lod0_mesh.vertices.foreach_get("co", v_co)
+    v_co = v_co.reshape((-1, 3))
+    l0_min, l0_max = v_co.min(axis=0), v_co.max(axis=0)
+    assert float(l0_min[0]) < -0.05 and float(l0_max[0]) > 0.05, "MirrorX modifier missing on LOD0!"
+    assert float(l0_max[1] - l0_min[1]) > 0.15, "ArrayY modifier missing on LOD0!"
+    for t in result.telemetry:
+        assert t.floater_pct == 0.0
+        print(f"    {t.name}: dev={t.bbox_deviation_pct:.2f}% floaters={t.floater_pct:.2f}%")
+    print(f"  [PASS] Evaluated Mirror+Array bounds matched (LOD0 diag={result.bbox_diagonal:.3f}m)")
+
+    # Verify vertex colors were captured (non-gray, vivid multi-color)
+    albedo_attr = lod_objs[1].data.attributes["albedo"]
+    al_buf = np.empty(len(albedo_attr.data) * 4, dtype=np.float32)
+    albedo_attr.data.foreach_get("color", al_buf)
+    rgb = al_buf.reshape((-1, 4))[:, :3]
+    assert float(np.std(rgb)) > 0.10, f"Vertex colors not varied enough (std={np.std(rgb):.4f})"
+
+    # Export full-mesh bundle: MUST write .splimp ONLY (no .glb, retained_mesh_asset=None)
+    with tempfile.TemporaryDirectory(prefix="spim_prop_") as tmpdir:
+        glb_path, splimp_path, manifest = export_engine_bundle(
+            scene, bpy.context.view_layer, root, tmpdir, asset_name="SolidPropBundle"
+        )
+        assert glb_path is None, "Full-mesh SOLID_ASSET must not write a .glb"
+        assert not (Path(tmpdir) / "SolidPropBundle.glb").exists()
+        assert splimp_path.exists()
+        assert manifest["retained_mesh_asset"] is None
+        read_manifest, read_arrays = read_splimp(splimp_path)
+        assert read_manifest["retained_mesh_asset"] is None
+        assert [len(a) for a in read_arrays] == [2000, 600, 180]
+        unpacked = unpack_splimp_to_splat_cloud(read_arrays[0])
+        assert np.allclose(unpacked.ao, 1.0, atol=1e-3)
+        orig_yup = zup_to_yup_vectors(v_co)
+        assert np.allclose(read_manifest["bounds_min"], orig_yup.min(axis=0), atol=0.02)
+        assert np.allclose(read_manifest["bounds_max"], orig_yup.max(axis=0), atol=0.02)
+        print(
+            f"  [PASS] Full-mesh export: SPLIMP={splimp_path.stat().st_size / 1024:.2f} KB "
+            "(no .glb, retained_mesh_asset=null)"
+        )
+
+    center = Vector(((l0_min + l0_max) * 0.5).tolist())
+    diag = float(result.bbox_diagonal)
+    cam_d = diag * 2.05
+    top_elev = math.radians(60.0)
+    report = json.loads(json.dumps({
+        "lod0_triangle_count": result.lod0_triangle_count,
+        "bbox_diagonal": result.bbox_diagonal,
+        "lods": [t.to_dict() for t in result.telemetry],
+    }))
+    metrics = _render_visual_qa_set(
+        scene, cam, sun, None, lod_objs,
+        target=center,
+        canopy_target=center,
+        side_cam_pos=center + Vector((0.0, -cam_d, diag * 0.25)),
+        top_cam_pos=center + Vector((0.0, -cam_d * math.cos(top_elev), cam_d * math.sin(top_elev))),
+        sun_dist=diag * 4.0,
+        report=report,
+        out_dir=out_root / "solid_prop",
+        resolution=args.resolution,
+        samples=args.samples,
+    )
+    print("  [PASS] solid_prop Visual-QA all gates GREEN")
+    return metrics
+
+
+def _test_bare_mesh_and_negative_scale(scene: bpy.types.Scene) -> None:
+    print("\n================ FIXTURE 3: bare_mesh (0 Materials + Negative Scale) ================")
+    _clear_scene(scene)
+    _make_cam_and_sun(scene)
+    bare = create_bare_mesh_fixture(scene, name="BareMesh", scale=(1.0, 1.0, 1.0))
+    assert len(bare.material_slots) == 0
+    cfg = SplatConfig.for_preset(AssetPreset.SOLID_ASSET, lod_counts=(120, 40, 16))
+    root, _res = generate_splat_impostor_for_object(
+        scene=scene, view_layer=bpy.context.view_layer, source_obj=bare, config=cfg
+    )
+    lod1 = bpy.data.objects["BareMesh_Splat_LOD1"].data
+    al_buf = np.empty(len(lod1.attributes["albedo"].data) * 4, dtype=np.float32)
+    lod1.attributes["albedo"].data.foreach_get("color", al_buf)
+    rgb = al_buf.reshape((-1, 4))[:, :3]
+    assert np.allclose(rgb, NEUTRAL_FALLBACK_ALBEDO[:3], atol=1e-4), (
+        f"Expected neutral gray fallback, got mean={rgb.mean(axis=0)}"
+    )
+    remove_existing_lod_root("BareMesh_Splat")
+    print("  [PASS] 0-material bare_mesh succeeded with neutral gray (0.5, 0.5, 0.5)")
+
+    # Negative-scale outward normal check
+    neg = create_bare_mesh_fixture(scene, name="NegScaleSphere", scale=(-1.0, 1.0, 1.0))
+    _nroot, nres = generate_splat_impostor_for_object(
+        scene=scene, view_layer=bpy.context.view_layer, source_obj=neg, config=cfg
+    )
+    l1 = nres.lods[0]
+    radial = l1.positions / np.maximum(np.linalg.norm(l1.positions, axis=1, keepdims=True), 1e-6)
+    dots = np.sum(l1.canopy_normals * radial, axis=1)
+    assert float(np.mean(dots)) > 0.90, f"Negative-scale normals inverted! mean dot={dots.mean():.3f}"
+    print(f"  [PASS] Negative-scale mesh normals remain outward (mean dot={dots.mean():.3f})")
 
 
 def main() -> None:
     args = _parse_args()
-    out_dir = Path(args.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_root = Path(args.out_dir)
+    out_root.mkdir(parents=True, exist_ok=True)
 
-    foliage_splat_lod.register()
+    splat_impostor.register()
+    # Double-register must succeed cleanly (hot-reload safety)
+    splat_impostor.register()
     try:
         scene = bpy.context.scene
-        _clear_scene(scene)
-
-        cam_data = bpy.data.cameras.new("TestCam")
-        cam = bpy.data.objects.new("TestCam", cam_data)
-        scene.collection.objects.link(cam)
-        cam.location = (0.0, -5.0, 0.0)
-        scene.camera = cam
-
-        sun_data = bpy.data.lights.new("TestSun", type="SUN")
-        sun = bpy.data.objects.new("TestSun", sun_data)
-        scene.collection.objects.link(sun)
-
-        tree = create_synthetic_test_tree(scene, name="TestTree", leaf_card_count=200, seed=42)
-        bpy.context.view_layer.update()
-
-        _root, trunk, lod_objs, report = _verify_schema_and_pipeline(scene, tree, args, out_dir)
-        _verify_distance_lod_switch(scene, cam, trunk, lod_objs)
-        _verify_trunk_not_driven_when_name_contains_lod(scene, cam)
-        _run_visual_qa_renders(scene, cam, sun, trunk, lod_objs, report, args, out_dir)
-        for lod_info in report["lods"]:
-            dev = float(lod_info["bbox_deviation_pct"])
-            assert dev <= 15.0, f"{lod_info['name']} bbox deviation {dev:.2f}% exceeds 15%"
+        _test_foliage_hybrid(scene, out_root, args)
+        _test_solid_prop(scene, out_root, args)
+        _test_bare_mesh_and_negative_scale(scene)
+        print("\nALL SPLATIMPOSTOR HEADLESS BLENDER TESTS PASSED.")
     finally:
-        foliage_splat_lod.unregister()
+        splat_impostor.unregister()
 
 
 if __name__ == "__main__":

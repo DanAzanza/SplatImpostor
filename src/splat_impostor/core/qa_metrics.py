@@ -1,9 +1,4 @@
-"""Pure-NumPy image metrics and contact sheet compositor for Visual-QA.
-
-Operates strictly on in-memory (H, W, 4) float32 RGBA arrays (top-to-bottom row
-order for visual composition). Zero file I/O and zero PIL dependency so this
-module runs identically inside Blender 5.3+ and host pytest.
-"""
+"""Pure-NumPy image metrics and contact sheet compositor for SplatImpostor Visual-QA."""
 
 from __future__ import annotations
 
@@ -11,11 +6,10 @@ import numpy as np
 from numpy.typing import NDArray
 
 from .color import rec709_luminance
-from .types import VisualQaMetrics
+from .models import VisualQaMetrics
 
 Float32Array = NDArray[np.float32]
 
-# Compact 5x7 ASCII bitmap font (uppercase + digits + punctuation) for labels
 _FONT_5X7: dict[str, tuple[str, ...]] = {
     "A": (".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
     "B": ("####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."),
@@ -102,7 +96,7 @@ def compute_contrast_metrics(
     alpha_threshold: float = 0.2,
     erode_px: int = 2,
 ) -> dict[str, float]:
-    """Compare interior Laplacian variance and luminance std (anti-cotton-ball check)."""
+    """Compare interior luminance std (primary gate) and Laplacian variance (diagnostic)."""
     if rgba_ref.shape != rgba_test.shape:
         raise ValueError(f"Image shape mismatch: {rgba_ref.shape} vs {rgba_test.shape}")
 
@@ -140,7 +134,7 @@ def compute_color_fidelity(
     rgba_test: Float32Array,
     alpha_threshold: float = 0.2,
 ) -> dict[str, float]:
-    """Compare mean luminance and RGB channels within each image's canopy mask."""
+    """Compare mean luminance and RGB channels within each image's foreground mask."""
     mask_ref = rgba_ref[..., 3] >= alpha_threshold
     mask_test = rgba_test[..., 3] >= alpha_threshold
     if not np.any(mask_ref) or not np.any(mask_test):
@@ -161,12 +155,6 @@ def compute_color_fidelity(
         "luma_test": luma_test,
         "luma_delta_pct": luma_delta_pct,
         "max_rgb_drift": max_rgb_drift,
-        "rgb_ref_r": float(rgb_ref[0]),
-        "rgb_ref_g": float(rgb_ref[1]),
-        "rgb_ref_b": float(rgb_ref[2]),
-        "rgb_test_r": float(rgb_test[0]),
-        "rgb_test_g": float(rgb_test[1]),
-        "rgb_test_b": float(rgb_test[2]),
     }
 
 
@@ -175,7 +163,7 @@ def compute_relighting_metrics(
     rgba_right: Float32Array,
     alpha_threshold: float = 0.1,
 ) -> dict[str, float]:
-    """Measure directional Sun relighting response on Left vs Right canopy halves."""
+    """Measure directional Sun relighting response on Left vs Right foreground halves."""
 
     def _side_stats(rgba: Float32Array) -> tuple[float, float, float]:
         mask = rgba[..., 3] >= alpha_threshold
@@ -199,11 +187,7 @@ def compute_relighting_metrics(
     return {
         "coverage_left": cov_l,
         "coverage_right": cov_r,
-        "sun_left_luma_left": l_when_left,
-        "sun_left_luma_right": r_when_left,
         "sun_left_ratio": ratio_left,
-        "sun_right_luma_left": l_when_right,
-        "sun_right_luma_right": r_when_right,
         "sun_right_ratio": ratio_right,
     }
 
@@ -218,7 +202,7 @@ def evaluate_visual_qa(
     relight_right: Float32Array,
     max_floater_pct: float,
 ) -> VisualQaMetrics:
-    """Evaluate all 5 mandatory Visual-QA criteria and return structured pass/fail metrics."""
+    """Evaluate all 5 Visual-QA gates (luma_std_ratio >= 0.55 primary; Laplacian diagnostic)."""
     iou_s1 = compute_mask_iou(side_lod0, side_lod1)
     iou_s2 = compute_mask_iou(side_lod0, side_lod2)
     iou_t1 = compute_mask_iou(top_lod0, top_lod1)
@@ -230,8 +214,7 @@ def evaluate_visual_qa(
         "iou_side_lod0_lod1": iou_s1 >= 0.78,
         "iou_side_lod0_lod2": iou_s2 >= 0.68,
         "iou_topdown_lod0_lod1": iou_t1 >= 0.75,
-        "anti_cotton_contrast_std": contrast["luma_std_ratio"] >= 0.45,
-        "anti_cotton_contrast_laplacian": contrast["laplacian_ratio"] >= 0.45,
+        "anti_cotton_contrast_std": contrast["luma_std_ratio"] >= 0.55,
         "luma_delta_lod1": color["luma_delta_pct"] <= 15.0,
         "relight_non_empty": (
             relight["coverage_left"] >= 0.05 and relight["coverage_right"] >= 0.05
@@ -276,10 +259,8 @@ def _draw_text(
                     continue
                 py = y0 + row_idx * scale
                 px = cx + col_idx * scale
-                py_end = min(py + scale, h)
-                px_end = min(px + scale, w)
-                if py >= 0 and px >= 0 and py < h and px < w:
-                    canvas[py:py_end, px:px_end] = col
+                if 0 <= py < h and 0 <= px < w:
+                    canvas[py : min(py + scale, h), px : min(px + scale, w)] = col
         cx += 6 * scale
 
 

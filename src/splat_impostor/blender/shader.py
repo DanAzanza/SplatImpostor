@@ -5,18 +5,11 @@ import bpy
 
 def create_relighting_material(
     name: str,
-    ao_strength: float = 0.35,
+    ao_strength: float = 0.0,
     roughness: float = 0.85,
     specular_ior_level: float = 0.05,
 ) -> bpy.types.Material:
-    """Create or rebuild a dynamically relightable foliage splat material (no emission).
-
-    Verified Blender 5.3.1 invariants:
-      - ``surface_render_method = "DITHERED"`` (``"BLENDED"`` with unlinked Alpha renders 0 px).
-      - ``Principled BSDF.Alpha`` stays UNLINKED so ``radiance:base.w`` is not squared.
-      - ``Emission Strength = 0.0`` so splats react strictly to scene lights.
-      - ``canopy_normal`` is transformed from OBJECT to WORLD space using ``NORMAL`` mode.
-    """
+    """Create or rebuild a dynamically relightable splat material (no emission)."""
     existing = bpy.data.materials.get(name)
     mat = existing if existing is not None else bpy.data.materials.new(name)
     mat.surface_render_method = "DITHERED"

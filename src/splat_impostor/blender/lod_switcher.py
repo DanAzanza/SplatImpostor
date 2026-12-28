@@ -19,8 +19,7 @@ def remove_existing_lod_root(root_name: str) -> None:
     existing = bpy.data.objects.get(full_name)
     if existing is None:
         return
-    children = list(existing.children)
-    for child in children:
+    for child in list(existing.children):
         _remove_object_and_data(child)
     bpy.data.objects.remove(existing, do_unlink=True)
 
@@ -64,7 +63,6 @@ def _attach_hide_driver(
 
 
 def _lod_hide_expression(level: int, total_levels: int) -> str:
-    """Return a non-overlapping C-evaluatable hide expression for LOD level ``0..N-1``."""
     last = total_levels - 1
     if total_levels == 1:
         return "0"
@@ -81,13 +79,10 @@ def bind_camera_to_lod_root(
     root: bpy.types.Object,
     camera: bpy.types.Object | None,
 ) -> int:
-    """Bind (or rebind) all child LOD objects under ``root`` to ``camera``.
-
-    Returns the number of driver bindings installed (2 per LOD object).
-    """
+    """Bind all ``spim_role == 'splat_lod'`` children under ``root`` to ``camera``."""
     lod_children = sorted(
-        [c for c in root.children if c.get("fsl_role") == "foliage_lod"],
-        key=lambda o: int(o.get("fsl_lod_level", 99)),
+        [c for c in root.children if c.get("spim_role") == "splat_lod"],
+        key=lambda o: int(o.get("spim_lod_level", 99)),
     )
     if not lod_children:
         return 0
@@ -109,45 +104,45 @@ def setup_distance_lod_hierarchy(
     root_name: str,
     location: tuple[float, float, float],
     rotation_euler: tuple[float, float, float],
-    trunk_obj: bpy.types.Object | None,
+    retained_obj: bpy.types.Object | None,
     lod_objects: list[bpy.types.Object],
     distances: tuple[float, float, float],
     camera: bpy.types.Object | None,
     collection: bpy.types.Collection,
 ) -> bpy.types.Object:
-    """Create the Asset-Root empty, parent Trunk + LOD0..N, and attach distance drivers."""
+    """Create the Asset-Root empty, parent optional retained mesh + LOD0..N, attach drivers."""
     root = bpy.data.objects.new(f"{root_name}_Root", None)
     root.empty_display_type = "PLAIN_AXES"
     root.empty_display_size = 0.5
     root.location = location
     root.rotation_euler = rotation_euler
-    root["fsl_is_root"] = True
+    root["spim_is_root"] = True
     root["lod_d1"] = float(distances[0])
     root["lod_d2"] = float(distances[1])
     root["lod_d3"] = float(distances[2])
 
     for prop, desc, mn, mx in (
-        ("lod_d1", "Switch distance from LOD0 Mesh to LOD1 Splats (m)", 0.5, 500.0),
-        ("lod_d2", "Switch distance from LOD1 Splats to LOD2 Splats (m)", 1.0, 1000.0),
-        ("lod_d3", "Switch distance from LOD2 Splats to LOD3 Splats (m)", 2.0, 2000.0),
+        ("lod_d1", "Switch distance from LOD0 Mesh to LOD1 Splats (m)", 0.1, 1000.0),
+        ("lod_d2", "Switch distance from LOD1 Splats to LOD2 Splats (m)", 0.2, 2000.0),
+        ("lod_d3", "Switch distance from LOD2 Splats to LOD3 Splats (m)", 0.5, 4000.0),
     ):
         ui = root.id_properties_ui(prop)
         ui.update(min=mn, max=mx, soft_min=mn, soft_max=mx, description=desc)
 
     collection.objects.link(root)
 
-    if trunk_obj is not None:
-        trunk_obj.parent = root
-        trunk_obj.matrix_parent_inverse.identity()
-        trunk_obj.hide_viewport = False
-        trunk_obj.hide_render = False
-        trunk_obj["fsl_role"] = "trunk"
+    if retained_obj is not None:
+        retained_obj.parent = root
+        retained_obj.matrix_parent_inverse.identity()
+        retained_obj.hide_viewport = False
+        retained_obj.hide_render = False
+        retained_obj["spim_role"] = "retained_mesh"
 
     for level, obj in enumerate(lod_objects):
         obj.parent = root
         obj.matrix_parent_inverse.identity()
-        obj["fsl_role"] = "foliage_lod"
-        obj["fsl_lod_level"] = level
+        obj["spim_role"] = "splat_lod"
+        obj["spim_lod_level"] = level
 
     bind_camera_to_lod_root(root, camera)
     return root

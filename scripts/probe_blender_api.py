@@ -1,4 +1,4 @@
-"""Reproducible Blender 5.3+ API & rendering probe for FoliageSplatLOD.
+"""Reproducible Blender 5.3+ API & rendering probe for SplatImpostor.
 
 Run headless via:
     blender --background --factory-startup --python-exit-code 1 \

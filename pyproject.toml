@@ -1,7 +1,7 @@
 [project]
-name = "foliage-splat-lod"
-version = "0.1.0"
-description = "Hybrid dynamically relightable Gaussian Splat LOD generator for Blender 5.3+"
+name = "splat-impostor"
+version = "0.2.0"
+description = "Dynamically relightable Gaussian Splat impostor & LOD generator for arbitrary 3D meshes in Blender 5.3+"
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.26"]
 
@@ -12,7 +12,7 @@ addopts = "-ra"
 
 [tool.pyright]
 pythonVersion = "3.13"
-include = ["src/foliage_splat_lod/core", "tests/unit"]
+include = ["src/splat_impostor/core", "tests/unit"]
 extraPaths = ["src"]
 typeCheckingMode = "standard"
 reportMissingImports = true

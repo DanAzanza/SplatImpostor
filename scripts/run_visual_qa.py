@@ -1,4 +1,4 @@
-"""Host CLI wrapper running FoliageSplatLOD headless Blender tests and Visual-QA."""
+"""Host CLI wrapper running SplatImpostor headless Blender tests and Visual-QA."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def resolve_blender_bin() -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run FoliageSplatLOD headless Blender Visual-QA")
+    parser = argparse.ArgumentParser(description="Run SplatImpostor headless Blender Visual-QA")
     parser.add_argument("extra", nargs=argparse.REMAINDER, help="Flags forwarded to Blender script")
     args = parser.parse_args()
 

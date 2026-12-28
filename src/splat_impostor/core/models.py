@@ -1,8 +1,9 @@
-"""Typed domain models for FoliageSplatLOD core pipeline (pure NumPy, no bpy)."""
+"""Typed domain models and preset enums for SplatImpostor core (pure NumPy, no bpy)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any
 
 import numpy as np
@@ -10,6 +11,36 @@ from numpy.typing import NDArray
 
 Float32Array = NDArray[np.float32]
 Int32Array = NDArray[np.int32]
+
+NEUTRAL_FALLBACK_ALBEDO: tuple[float, float, float, float] = (0.5, 0.5, 0.5, 1.0)
+
+
+class AssetPreset(str, Enum):
+    """High-level conversion preset governing sampling, normals, AO, and mesh retention."""
+
+    SOLID_ASSET = "SOLID_ASSET"
+    FOLIAGE_HYBRID = "FOLIAGE_HYBRID"
+
+
+class NormalMode(str, Enum):
+    """Normal assignment policy for generated and merged splats."""
+
+    SURFACE = "SURFACE"
+    CANOPY_RADIAL = "CANOPY_RADIAL"
+
+
+class AoMode(str, Enum):
+    """Ambient occlusion baking policy."""
+
+    NONE = "NONE"
+    RADIAL_SHELL = "RADIAL_SHELL"
+
+
+class AlphaMode(str, Enum):
+    """Surface alpha handling during triangle sampling."""
+
+    IGNORE = "IGNORE"
+    ALPHA_CLIP = "ALPHA_CLIP"
 
 
 @dataclass(frozen=True)
@@ -31,11 +62,11 @@ class TextureBuffer:
 
 @dataclass(frozen=True)
 class MaterialSampleSource:
-    """Material sampling definition for foliage triangles."""
+    """Material sampling definition for triangles (neutral gray fallback by default)."""
 
     material_index: int
     name: str
-    base_color_linear: tuple[float, float, float, float] = (0.18, 0.35, 0.08, 1.0)
+    base_color_linear: tuple[float, float, float, float] = NEUTRAL_FALLBACK_ALBEDO
     texture: TextureBuffer | None = None
     alpha_texture: TextureBuffer | None = None
     alpha_from_luma: bool = False
@@ -43,7 +74,7 @@ class MaterialSampleSource:
 
 @dataclass(frozen=True)
 class MeshTriangleData:
-    """Flattened triangle representation of foliage geometry in meter-scale object space."""
+    """Flattened triangle geometry in meter-scale object space with optional corner normals/colors."""
 
     v0: Float32Array
     v1: Float32Array
@@ -53,6 +84,12 @@ class MeshTriangleData:
     uv2: Float32Array
     face_normals: Float32Array
     material_indices: Int32Array
+    n0: Float32Array | None = None
+    n1: Float32Array | None = None
+    n2: Float32Array | None = None
+    c0: Float32Array | None = None
+    c1: Float32Array | None = None
+    c2: Float32Array | None = None
 
     def __post_init__(self) -> None:
         n_tris = int(self.v0.shape[0])
@@ -68,6 +105,18 @@ class MeshTriangleData:
             if arr.shape != (n_tris, trailing):
                 raise ValueError(
                     f"MeshTriangleData.{name} expected {(n_tris, trailing)}, got {arr.shape}"
+                )
+        for name, opt_arr in (
+            ("n0", self.n0),
+            ("n1", self.n1),
+            ("n2", self.n2),
+            ("c0", self.c0),
+            ("c1", self.c1),
+            ("c2", self.c2),
+        ):
+            if opt_arr is not None and opt_arr.shape != (n_tris, 3):
+                raise ValueError(
+                    f"MeshTriangleData.{name} expected {(n_tris, 3)}, got {opt_arr.shape}"
                 )
         if self.material_indices.shape != (n_tris,):
             raise ValueError(
@@ -88,10 +137,14 @@ class MeshTriangleData:
             np.max(pts, axis=0).astype(np.float32),
         )
 
+    def bbox_diagonal(self) -> float:
+        bmin, bmax = self.bbox()
+        return float(np.linalg.norm((bmax - bmin).astype(np.float64)))
+
 
 @dataclass(frozen=True)
 class SampledPoints:
-    """Alpha-filtered surface samples drawn from foliage triangles."""
+    """Surface samples drawn from evaluated triangles."""
 
     positions: Float32Array
     normals: Float32Array
@@ -106,26 +159,95 @@ class SampledPoints:
 
 @dataclass(frozen=True)
 class SplatConfig:
-    """Configuration for sampling, PCA fitting, merging, shading, and LOD distances."""
+    """Scale-invariant configuration for SplatImpostor sampling, fitting, merging, and LODs."""
 
+    asset_preset: AssetPreset = AssetPreset.SOLID_ASSET
+    normal_mode: NormalMode = NormalMode.SURFACE
+    ao_mode: AoMode = AoMode.NONE
+    alpha_mode: AlphaMode = AlphaMode.IGNORE
     lod_counts: tuple[int, ...] = (2000, 600, 180)
     sample_multiplier: int = 16
     alpha_threshold: float = 0.5
     pca_scale_multiplier: float = 0.85
-    min_scale: float = 0.015
-    max_scale: float = 0.75
+    min_scale_ratio: float = 0.002
+    max_scale_ratio: float = 0.12
+    min_scale_override: float | None = None
+    max_scale_override: float | None = None
     max_anisotropy: float = 4.0
-    min_opacity: float = 0.80
+    min_opacity: float = 0.88
     max_opacity: float = 0.98
     merge_opacity_gamma: float = 0.70
-    normal_smoothing: float = 0.85
-    ao_strength: float = 0.35
+    normal_smoothing: float = 0.0
+    ao_strength: float = 0.0
     ao_min: float = 0.35
     outlier_grid_res: int = 24
-    lod_distances: tuple[float, float, float] = (15.0, 35.0, 70.0)
+    lod_distance_ratios: tuple[float, float, float] = (2.5, 6.0, 12.0)
+    lod_distances_override: tuple[float, float, float] | None = None
     seed: int = 42
 
+    @classmethod
+    def for_preset(cls, preset: AssetPreset, **overrides: Any) -> SplatConfig:
+        """Build a config initialized to the canonical defaults for ``preset``."""
+        if preset == AssetPreset.FOLIAGE_HYBRID:
+            defaults: dict[str, Any] = {
+                "asset_preset": AssetPreset.FOLIAGE_HYBRID,
+                "normal_mode": NormalMode.CANOPY_RADIAL,
+                "ao_mode": AoMode.RADIAL_SHELL,
+                "alpha_mode": AlphaMode.ALPHA_CLIP,
+                "normal_smoothing": 0.85,
+                "ao_strength": 0.35,
+                "min_opacity": 0.80,
+            }
+        else:
+            defaults = {
+                "asset_preset": AssetPreset.SOLID_ASSET,
+                "normal_mode": NormalMode.SURFACE,
+                "ao_mode": AoMode.NONE,
+                "alpha_mode": AlphaMode.IGNORE,
+                "normal_smoothing": 0.0,
+                "ao_strength": 0.0,
+                "min_opacity": 0.88,
+            }
+        defaults.update(overrides)
+        return cls(**defaults)
+
+    def resolve_scale_bounds(self, bbox_diagonal: float) -> tuple[float, float]:
+        """Resolve effective ``(min_scale, max_scale)`` relative to ``bbox_diagonal``."""
+        diag = max(float(bbox_diagonal), 1e-4)
+        min_s = (
+            float(self.min_scale_override)
+            if self.min_scale_override is not None
+            else max(1e-4, diag * self.min_scale_ratio)
+        )
+        max_s = (
+            float(self.max_scale_override)
+            if self.max_scale_override is not None
+            else max(min_s * 2.0, diag * self.max_scale_ratio)
+        )
+        if max_s < min_s:
+            raise ValueError(f"Resolved max_scale ({max_s}) < min_scale ({min_s})")
+        return min_s, max_s
+
+    def resolve_lod_distances(self, bbox_diagonal: float) -> tuple[float, float, float]:
+        """Resolve camera switch distances ``(d1, d2, d3)`` in meters."""
+        if self.lod_distances_override is not None:
+            return self.lod_distances_override
+        diag = max(float(bbox_diagonal), 1e-4)
+        r1, r2, r3 = self.lod_distance_ratios
+        d1 = max(0.2, diag * r1)
+        d2 = max(d1 * 1.1, diag * r2)
+        d3 = max(d2 * 1.1, diag * r3)
+        return (d1, d2, d3)
+
     def validate(self) -> None:
+        if not isinstance(self.asset_preset, AssetPreset):
+            raise ValueError(f"Invalid asset_preset: {self.asset_preset}")
+        if not isinstance(self.normal_mode, NormalMode):
+            raise ValueError(f"Invalid normal_mode: {self.normal_mode}")
+        if not isinstance(self.ao_mode, AoMode):
+            raise ValueError(f"Invalid ao_mode: {self.ao_mode}")
+        if not isinstance(self.alpha_mode, AlphaMode):
+            raise ValueError(f"Invalid alpha_mode: {self.alpha_mode}")
         if not self.lod_counts:
             raise ValueError("lod_counts must contain at least one LOD budget")
         if any(c <= 0 for c in self.lod_counts):
@@ -141,8 +263,18 @@ class SplatConfig:
             raise ValueError("alpha_threshold must lie in [0.0, 1.0]")
         if self.pca_scale_multiplier <= 0.0:
             raise ValueError("pca_scale_multiplier must be > 0.0")
-        if self.min_scale <= 0.0 or self.max_scale < self.min_scale:
-            raise ValueError("Require 0.0 < min_scale <= max_scale")
+        if self.min_scale_ratio <= 0.0 or self.max_scale_ratio < self.min_scale_ratio:
+            raise ValueError("Require 0.0 < min_scale_ratio <= max_scale_ratio")
+        if self.min_scale_override is not None and self.min_scale_override <= 0.0:
+            raise ValueError("min_scale_override must be > 0.0")
+        if self.max_scale_override is not None and self.max_scale_override <= 0.0:
+            raise ValueError("max_scale_override must be > 0.0")
+        if (
+            self.min_scale_override is not None
+            and self.max_scale_override is not None
+            and self.max_scale_override < self.min_scale_override
+        ):
+            raise ValueError("Require min_scale_override <= max_scale_override")
         if self.max_anisotropy < 1.0:
             raise ValueError("max_anisotropy must be >= 1.0")
         if not (0.0 <= self.min_opacity <= self.max_opacity <= 1.0):
@@ -157,11 +289,18 @@ class SplatConfig:
             raise ValueError("ao_min must lie in [0.0, 1.0]")
         if self.outlier_grid_res < 4:
             raise ValueError("outlier_grid_res must be >= 4")
-        d1, d2, d3 = self.lod_distances
-        if not (0.0 < d1 < d2 < d3):
+        r1, r2, r3 = self.lod_distance_ratios
+        if not (0.0 < r1 < r2 < r3):
             raise ValueError(
-                f"lod_distances must satisfy 0 < d1 < d2 < d3, got {self.lod_distances}"
+                f"lod_distance_ratios must satisfy 0 < r1 < r2 < r3, got {self.lod_distance_ratios}"
             )
+        if self.lod_distances_override is not None:
+            d1, d2, d3 = self.lod_distances_override
+            if not (0.0 < d1 < d2 < d3):
+                raise ValueError(
+                    "lod_distances_override must satisfy 0 < d1 < d2 < d3, "
+                    f"got {self.lod_distances_override}"
+                )
 
 
 @dataclass(frozen=True)
@@ -177,6 +316,7 @@ class SplatCloud:
     ao: Float32Array
     opacity: Float32Array
     weights: Float32Array
+    parent_indices: Int32Array | None = None
 
     def __post_init__(self) -> None:
         n = int(self.positions.shape[0])
@@ -200,6 +340,10 @@ class SplatCloud:
         ):
             if arr.shape != (n,):
                 raise ValueError(f"SplatCloud.{name} expected {(n,)}, got {arr.shape}")
+        if self.parent_indices is not None and self.parent_indices.shape != (n,):
+            raise ValueError(
+                f"SplatCloud.parent_indices expected {(n,)}, got {self.parent_indices.shape}"
+            )
 
     @property
     def count(self) -> int:
@@ -250,13 +394,17 @@ class LodTelemetry:
 
 @dataclass(frozen=True)
 class PipelineResult:
-    """Complete output of the FoliageSplatLOD core generation pipeline."""
+    """Complete output of the SplatImpostor core generation pipeline."""
 
     lods: list[SplatCloud]
     telemetry: list[LodTelemetry]
     lod0_triangle_count: int
     canopy_bbox_min: tuple[float, float, float]
     canopy_bbox_max: tuple[float, float, float]
+    bbox_diagonal: float
+    resolved_min_scale: float
+    resolved_max_scale: float
+    resolved_lod_distances: tuple[float, float, float]
     sampled_point_count: int
     filtered_point_count: int
     config_snapshot: dict[str, Any] = field(default_factory=dict)

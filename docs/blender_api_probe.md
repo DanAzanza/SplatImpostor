@@ -1,4 +1,4 @@
-# Blender 5.3.1 API Probe (`FoliageSplatLOD`)
+# Blender 5.3.1 API Probe (`SplatImpostor`)
 
 Reproducible probe script: [probe_blender_api.py](../scripts/probe_blender_api.py).
 
@@ -13,7 +13,7 @@ Reproducible probe script: [probe_blender_api.py](../scripts/probe_blender_api.p
   - `pydantic`: missing
 - **Host Python**: `3.14.5` (`numpy 2.4.6`, `pytest 9.1.1`, `PIL 12.2.0`, `pyright` available)
 
-Consequence: `src/foliage_splat_lod/` depends strictly on Python stdlib + NumPy.
+Consequence: `src/splat_impostor/` depends strictly on Python stdlib + NumPy.
 
 ## 2. Native `PointCloud` `GAUSSIAN_SPLAT` Schema
 Blender 5.3.1 exposes native 3D Gaussian Splats on `bpy.types.PointCloud`:
@@ -71,4 +71,6 @@ Empirical verification highlights:
 - Blender 5.3.1 native Gaussian Splats are import/in-scene only (no built-in `.ply` / `.spz` splat exporter).
 - Cycles `GAUSSIAN_SPLAT` shading differs from EEVEE under identical `Principled BSDF` normal overrides (our Phase 1 MVP targets EEVEE for real-time dynamic relighting).
 - EEVEE `DITHERED` transparency introduces high-frequency stipple at low sample counts; Visual-QA renders use `taa_render_samples >= 64`.
-- Files declaring `bpy.props.*` annotations must not use `from __future__ import annotations`.
+- `emesh.corner_normals` is available in Blender 5.3.1 for accurate smooth/split surface normals.
+- `emesh.color_attributes.active_color` supports both `CORNER` and `POINT` domains (`FLOAT_COLOR` and `BYTE_COLOR`) with linear RGB readback via `foreach_get("color", ...)`.
+- `bpy.ops.export_scene.gltf(..., export_format="GLB", export_yup=True, export_apply=True)` exports evaluated modifiers (including `DECIMATE`) on an unparented `obj.copy()` while mapping Blender RH Z-Up `(x, y, z)` to glTF RH Y-Up `(x, z, -y)`.

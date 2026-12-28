@@ -1,6 +1,7 @@
-"""Pure Python/NumPy core algorithms for FoliageSplatLOD (zero bpy imports)."""
+"""Pure Python/NumPy core algorithms for SplatImpostor (zero bpy imports)."""
 
 from .clustering import (
+    assert_cloud_finite,
     covariance_to_ellipsoid,
     fit_splats_lod1,
     partition_points_kd,
@@ -8,7 +9,23 @@ from .clustering import (
     rotation_matrix_to_quaternion_wxyz,
 )
 from .color import linear_to_srgb, rec709_luminance, srgb_to_linear
-from .merging import merge_gaussian_group, merge_splat_cloud
+from .merging import merge_gaussian_group, merge_splat_cloud, merge_splat_cloud_with_mapping
+from .models import (
+    NEUTRAL_FALLBACK_ALBEDO,
+    AlphaMode,
+    AoMode,
+    AssetPreset,
+    LodTelemetry,
+    MaterialSampleSource,
+    MeshTriangleData,
+    NormalMode,
+    PipelineResult,
+    SampledPoints,
+    SplatCloud,
+    SplatConfig,
+    TextureBuffer,
+    VisualQaMetrics,
+)
 from .pipeline import generate_splat_lods
 from .qa_metrics import (
     compose_contact_sheet,
@@ -18,10 +35,24 @@ from .qa_metrics import (
     compute_relighting_metrics,
     evaluate_visual_qa,
 )
-from .sampling import (
-    filter_spatial_outliers,
-    sample_foliage_surface,
-    sample_texture_bilinear,
+from .sampling import filter_spatial_outliers, sample_surface, sample_texture_bilinear
+from .splimp_io import (
+    SPLIMP_FLAGS,
+    SPLIMP_HEADER_STRUCT,
+    SPLIMP_MAGIC,
+    SPLIMP_NO_PARENT,
+    SPLIMP_SCHEMA,
+    SPLIMP_SPLAT_DTYPE,
+    SPLIMP_VERSION,
+    build_splimp_manifest,
+    pack_splat_cloud_to_splimp,
+    read_splimp,
+    unpack_splimp_to_splat_cloud,
+    write_splimp,
+    yup_to_zup_vectors,
+    yup_xyzw_to_zup_wxyz,
+    zup_to_yup_vectors,
+    zup_wxyz_to_yup_xyzw,
 )
 from .telemetry import (
     COMPACT_BYTES_PER_SPLAT,
@@ -30,30 +61,33 @@ from .telemetry import (
     compute_lod_telemetry,
     format_telemetry_table,
 )
-from .types import (
-    LodTelemetry,
-    MaterialSampleSource,
-    MeshTriangleData,
-    PipelineResult,
-    SampledPoints,
-    SplatCloud,
-    SplatConfig,
-    TextureBuffer,
-    VisualQaMetrics,
-)
 
 __all__ = [
     "COMPACT_BYTES_PER_SPLAT",
     "FLOAT32_BYTES_PER_SPLAT",
+    "NEUTRAL_FALLBACK_ALBEDO",
+    "SPLIMP_FLAGS",
+    "SPLIMP_HEADER_STRUCT",
+    "SPLIMP_MAGIC",
+    "SPLIMP_NO_PARENT",
+    "SPLIMP_SCHEMA",
+    "SPLIMP_SPLAT_DTYPE",
+    "SPLIMP_VERSION",
+    "AlphaMode",
+    "AoMode",
+    "AssetPreset",
     "LodTelemetry",
     "MaterialSampleSource",
     "MeshTriangleData",
+    "NormalMode",
     "PipelineResult",
     "SampledPoints",
     "SplatCloud",
     "SplatConfig",
     "TextureBuffer",
     "VisualQaMetrics",
+    "assert_cloud_finite",
+    "build_splimp_manifest",
     "build_telemetry_report",
     "compose_contact_sheet",
     "compute_color_fidelity",
@@ -70,11 +104,20 @@ __all__ = [
     "linear_to_srgb",
     "merge_gaussian_group",
     "merge_splat_cloud",
+    "merge_splat_cloud_with_mapping",
+    "pack_splat_cloud_to_splimp",
     "partition_points_kd",
     "quaternion_wxyz_to_rotation_matrix",
+    "read_splimp",
     "rec709_luminance",
     "rotation_matrix_to_quaternion_wxyz",
-    "sample_foliage_surface",
+    "sample_surface",
     "sample_texture_bilinear",
     "srgb_to_linear",
+    "unpack_splimp_to_splat_cloud",
+    "write_splimp",
+    "yup_to_zup_vectors",
+    "yup_xyzw_to_zup_wxyz",
+    "zup_to_yup_vectors",
+    "zup_wxyz_to_yup_xyzw",
 ]

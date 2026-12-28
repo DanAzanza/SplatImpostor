@@ -1,0 +1,430 @@
+"""Evaluated mesh, modifier, normal, vertex-color, and material extraction (Blender 5.3+)."""
+
+import bmesh
+import bpy
+import numpy as np
+
+from ..core.models import (
+    NEUTRAL_FALLBACK_ALBEDO,
+    AssetPreset,
+    MaterialSampleSource,
+    MeshTriangleData,
+    TextureBuffer,
+)
+
+_FOLIAGE_KEYWORDS = ("leaf", "leaves", "foliage", "canopy", "frond", "needle", "bush", "hedge")
+
+
+def _find_principled_bsdf(mat: bpy.types.Material | None) -> bpy.types.Node | None:
+    if mat is None or mat.node_tree is None:
+        return None
+    for node in mat.node_tree.nodes:
+        if node.type == "BSDF_PRINCIPLED":
+            return node
+    return None
+
+
+def _trace_image_node(socket: bpy.types.NodeSocket | None) -> tuple[bpy.types.Image | None, str]:
+    """Follow upstream links (up to 4 hops) to locate an Image Texture node and output name."""
+    if socket is None or not socket.is_linked:
+        return None, ""
+    visited: set[str] = set()
+    cur_link = socket.links[0]
+    for _ in range(4):
+        node = cur_link.from_node
+        out_name = cur_link.from_socket.name
+        if node.name in visited:
+            break
+        visited.add(node.name)
+        if node.type == "TEX_IMAGE":
+            return getattr(node, "image", None), out_name
+        next_link = None
+        for inp in node.inputs:
+            if inp.is_linked:
+                next_link = inp.links[0]
+                break
+        if next_link is None:
+            break
+        cur_link = next_link
+    return None, ""
+
+
+def _read_blender_image(img: bpy.types.Image | None) -> TextureBuffer | None:
+    if img is None:
+        return None
+    w, h = int(img.size[0]), int(img.size[1])
+    if w <= 0 or h <= 0:
+        return None
+    buf = np.empty(w * h * 4, dtype=np.float32)
+    try:
+        img.pixels.foreach_get(buf)
+    finally:
+        try:
+            img.buffers_free()
+        except (AttributeError, RuntimeError):
+            pass
+    rgba = buf.reshape((h, w, 4)).copy()
+    colorspace = img.colorspace_settings.name if img.colorspace_settings is not None else "sRGB"
+    return TextureBuffer(rgba=rgba, is_linear=(colorspace != "sRGB"), origin_bottom_left=True)
+
+
+def classify_retained_materials(
+    obj: bpy.types.Object,
+    preset: AssetPreset,
+    explicit_retained_names: set[str] | None = None,
+) -> set[int]:
+    """Return material slot indices to retain as classical mesh geometry.
+
+    - ``SOLID_ASSET`` (without explicit override): retains nothing (100% splatted,
+      including meshes with 0 material slots).
+    - ``FOLIAGE_HYBRID`` (without explicit override): retains non-foliage slots
+      (slots without linked Alpha texture and without foliage naming).
+    - Explicit override: strictly honors ``explicit_retained_names``.
+    """
+    if obj.type != "MESH" or obj.data is None:
+        return set()
+    if explicit_retained_names is not None:
+        return {
+            idx
+            for idx, slot in enumerate(obj.material_slots)
+            if slot.material is not None and slot.material.name in explicit_retained_names
+        }
+    if preset == AssetPreset.SOLID_ASSET:
+        return set()
+
+    retained: set[int] = set()
+    for idx, slot in enumerate(obj.material_slots):
+        mat = slot.material
+        if mat is None:
+            continue
+        bsdf = _find_principled_bsdf(mat)
+        alpha_img, _ = _trace_image_node(bsdf.inputs.get("Alpha")) if bsdf is not None else (None, "")
+        low_name = mat.name.lower()
+        is_foliage = alpha_img is not None or any(k in low_name for k in _FOLIAGE_KEYWORDS)
+        if not is_foliage:
+            retained.add(idx)
+    return retained
+
+
+def extract_material_sources(
+    obj: bpy.types.Object,
+    retained_slot_indices: set[int],
+) -> dict[int, MaterialSampleSource]:
+    """Build pure-NumPy MaterialSampleSource entries for all non-retained material slots."""
+    sources: dict[int, MaterialSampleSource] = {}
+    for idx, slot in enumerate(obj.material_slots):
+        if idx in retained_slot_indices:
+            continue
+        mat = slot.material
+        if mat is None:
+            sources[idx] = MaterialSampleSource(
+                material_index=idx,
+                name=f"Slot_{idx}",
+                base_color_linear=NEUTRAL_FALLBACK_ALBEDO,
+            )
+            continue
+
+        bsdf = _find_principled_bsdf(mat)
+        base_col = NEUTRAL_FALLBACK_ALBEDO
+        tex_buf: TextureBuffer | None = None
+        alpha_buf: TextureBuffer | None = None
+        alpha_from_luma = False
+
+        if bsdf is not None:
+            bc_sock = bsdf.inputs.get("Base Color")
+            if bc_sock is not None:
+                c = bc_sock.default_value
+                al_sock = bsdf.inputs.get("Alpha")
+                a_def = float(al_sock.default_value) if al_sock is not None else 1.0
+                base_col = (float(c[0]), float(c[1]), float(c[2]), a_def)
+                bc_img, _ = _trace_image_node(bc_sock)
+                tex_buf = _read_blender_image(bc_img)
+
+                alpha_img, alpha_out = _trace_image_node(al_sock)
+                if alpha_img is not None and (alpha_img != bc_img or alpha_out != "Alpha"):
+                    alpha_buf = _read_blender_image(alpha_img)
+                    alpha_from_luma = alpha_out != "Alpha"
+
+        sources[idx] = MaterialSampleSource(
+            material_index=idx,
+            name=mat.name,
+            base_color_linear=base_col,
+            texture=tex_buf,
+            alpha_texture=alpha_buf,
+            alpha_from_luma=alpha_from_luma,
+        )
+    return sources
+
+
+def _read_active_color_attribute(
+    mesh: bpy.types.Mesh,
+    sel_verts: np.ndarray,
+    sel_loops: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Read active linear RGB color attribute (CORNER or POINT domain) per triangle corner."""
+    color_attrs = getattr(mesh, "color_attributes", None)
+    if color_attrs is None:
+        return None
+    active = getattr(color_attrs, "active_color", None)
+    if active is None or len(active.data) == 0:
+        return None
+
+    count = len(active.data)
+    buf = np.empty(count * 4, dtype=np.float32)
+    try:
+        active.data.foreach_get("color", buf)
+    except (AttributeError, RuntimeError):
+        return None
+    rgba = np.clip(buf.reshape((count, 4))[:, :3], 0.0, 1.0).astype(np.float32)
+
+    if active.domain == "CORNER":
+        return rgba[sel_loops[:, 0]], rgba[sel_loops[:, 1]], rgba[sel_loops[:, 2]]
+    if active.domain == "POINT":
+        return rgba[sel_verts[:, 0]], rgba[sel_verts[:, 1]], rgba[sel_verts[:, 2]]
+    return None
+
+
+def extract_splat_triangles(
+    obj: bpy.types.Object,
+    depsgraph: bpy.types.Depsgraph,
+    retained_slot_indices: set[int],
+    vertex_group_name: str = "",
+) -> tuple[MeshTriangleData, int]:
+    """Extract evaluated triangles to be splatted in object-scale-normalized meter space.
+
+    Handles 0 material slots, active modifiers, corner normals, vertex/color attributes,
+    and negative object scale (correcting both normal matrix and triangle winding).
+    """
+    if obj.type != "MESH" or obj.data is None:
+        raise ValueError(f"Object '{obj.name}' is not a mesh object")
+
+    eval_obj = obj.evaluated_get(depsgraph)
+    emesh = eval_obj.to_mesh()
+    if emesh is None:
+        raise RuntimeError(f"Failed to evaluate mesh datablock for '{obj.name}'")
+
+    try:
+        emesh.calc_loop_triangles()
+        total_tris = len(emesh.loop_triangles)
+        if total_tris == 0:
+            raise ValueError(f"Evaluated mesh '{obj.name}' contains 0 triangles")
+
+        n_verts = len(emesh.vertices)
+        v_co = np.empty(n_verts * 3, dtype=np.float32)
+        emesh.vertices.foreach_get("co", v_co)
+        v_co = v_co.reshape((n_verts, 3))
+
+        sx, sy, sz = float(obj.scale[0]), float(obj.scale[1]), float(obj.scale[2])
+        obj_scale = np.array([sx, sy, sz], dtype=np.float32)
+        v_co *= obj_scale[None, :]
+        neg_det = (sx * sy * sz) < 0.0
+        inv_scale = np.where(np.abs(obj_scale) > 1e-6, 1.0 / obj_scale, 1.0).astype(np.float32)
+
+        uv_data = None
+        uv_layer = emesh.uv_layers.active
+        if uv_layer is not None:
+            uv_buf = np.empty(len(emesh.loops) * 2, dtype=np.float32)
+            uv_layer.data.foreach_get("uv", uv_buf)
+            uv_data = uv_buf.reshape((len(emesh.loops), 2))
+
+        lt_verts = np.empty(total_tris * 3, dtype=np.int32)
+        lt_loops = np.empty(total_tris * 3, dtype=np.int32)
+        lt_mats = np.empty(total_tris, dtype=np.int32)
+        lt_nrms = np.empty(total_tris * 3, dtype=np.float32)
+        emesh.loop_triangles.foreach_get("vertices", lt_verts)
+        emesh.loop_triangles.foreach_get("loops", lt_loops)
+        emesh.loop_triangles.foreach_get("material_index", lt_mats)
+        emesh.loop_triangles.foreach_get("normal", lt_nrms)
+        lt_verts = lt_verts.reshape((total_tris, 3))
+        lt_loops = lt_loops.reshape((total_tris, 3))
+        lt_nrms = lt_nrms.reshape((total_tris, 3))
+
+        # Select every triangle NOT assigned to a retained material slot
+        mask = np.ones(total_tris, dtype=bool)
+        if retained_slot_indices:
+            retained_lut = np.zeros(max(int(np.max(lt_mats)) + 1, 1), dtype=bool)
+            for sidx in retained_slot_indices:
+                if 0 <= sidx < len(retained_lut):
+                    retained_lut[sidx] = True
+            mask &= ~retained_lut[lt_mats]
+
+        if vertex_group_name:
+            vg = obj.vertex_groups.get(vertex_group_name)
+            if vg is not None:
+                vg_idx = vg.index
+                v_ok = np.zeros(n_verts, dtype=bool)
+                for v in emesh.vertices:
+                    for g in v.groups:
+                        if g.group == vg_idx and g.weight >= 0.5:
+                            v_ok[v.index] = True
+                            break
+                mask &= v_ok[lt_verts[:, 0]] & v_ok[lt_verts[:, 1]] & v_ok[lt_verts[:, 2]]
+
+        sel_verts = lt_verts[mask]
+        sel_loops = lt_loops[mask]
+        sel_mats = lt_mats[mask].astype(np.int32)
+        sel_nrms = lt_nrms[mask] * inv_scale[None, :]
+        n_len = np.linalg.norm(sel_nrms, axis=1, keepdims=True)
+        sel_nrms = np.where(
+            n_len > 1e-8,
+            sel_nrms / np.maximum(n_len, 1e-8),
+            np.array([0.0, 0.0, 1.0], dtype=np.float32),
+        ).astype(np.float32)
+
+        if int(sel_verts.shape[0]) == 0:
+            raise ValueError(
+                f"No triangles left to splat on '{obj.name}'. "
+                "Adjust retained materials or vertex group mask."
+            )
+
+        # Read evaluated corner normals for accurate smooth/split SURFACE shading
+        n0 = n1 = n2 = None
+        if hasattr(emesh, "corner_normals") and len(emesh.corner_normals) == len(emesh.loops):
+            cn_buf = np.empty(len(emesh.corner_normals) * 3, dtype=np.float32)
+            emesh.corner_normals.foreach_get("vector", cn_buf)
+            cn = cn_buf.reshape((len(emesh.loops), 3)) * inv_scale[None, :]
+            cn_len = np.linalg.norm(cn, axis=1, keepdims=True)
+            cn = np.where(
+                cn_len > 1e-8,
+                cn / np.maximum(cn_len, 1e-8),
+                np.array([0.0, 0.0, 1.0], dtype=np.float32),
+            ).astype(np.float32)
+            n0 = cn[sel_loops[:, 0]]
+            n1 = cn[sel_loops[:, 1]]
+            n2 = cn[sel_loops[:, 2]]
+
+        colors = _read_active_color_attribute(emesh, sel_verts, sel_loops)
+        c0, c1, c2 = colors if colors is not None else (None, None, None)
+
+        v0 = v_co[sel_verts[:, 0]]
+        v1 = v_co[sel_verts[:, 1]]
+        v2 = v_co[sel_verts[:, 2]]
+        if uv_data is not None:
+            uv0 = uv_data[sel_loops[:, 0]]
+            uv1 = uv_data[sel_loops[:, 1]]
+            uv2 = uv_data[sel_loops[:, 2]]
+        else:
+            default_uv = np.full((int(sel_verts.shape[0]), 2), 0.5, dtype=np.float32)
+            uv0, uv1, uv2 = default_uv, default_uv.copy(), default_uv.copy()
+
+        # Negative determinant scale flips triangle winding; swap corners (1, 2) to stay outward
+        if neg_det:
+            v1, v2 = v2, v1
+            uv1, uv2 = uv2, uv1
+            if n1 is not None and n2 is not None:
+                n1, n2 = n2, n1
+            if c1 is not None and c2 is not None:
+                c1, c2 = c2, c1
+
+        return (
+            MeshTriangleData(
+                v0=v0,
+                v1=v1,
+                v2=v2,
+                uv0=uv0,
+                uv1=uv1,
+                uv2=uv2,
+                face_normals=sel_nrms,
+                material_indices=sel_mats,
+                n0=n0,
+                n1=n1,
+                n2=n2,
+                c0=c0,
+                c1=c1,
+                c2=c2,
+            ),
+            total_tris,
+        )
+    finally:
+        eval_obj.to_mesh_clear()
+
+
+def _copy_evaluated_subset(
+    emesh: bpy.types.Mesh,
+    source_obj: bpy.types.Object,
+    name: str,
+    keep_face_fn,
+    collection: bpy.types.Collection,
+) -> bpy.types.Object | None:
+    """Create a scale-applied object copy from evaluated mesh keeping matching faces."""
+    sx, sy, sz = float(source_obj.scale[0]), float(source_obj.scale[1]), float(source_obj.scale[2])
+    neg_det = (sx * sy * sz) < 0.0
+
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(emesh)
+        bm.faces.ensure_lookup_table()
+        to_delete = [f for f in bm.faces if not keep_face_fn(f.material_index)]
+        if len(to_delete) == len(bm.faces):
+            return None
+        if to_delete:
+            bmesh.ops.delete(bm, geom=to_delete, context="FACES")
+        if abs(sx - 1.0) > 1e-6 or abs(sy - 1.0) > 1e-6 or abs(sz - 1.0) > 1e-6:
+            for v in bm.verts:
+                v.co.x *= sx
+                v.co.y *= sy
+                v.co.z *= sz
+        if neg_det and len(bm.faces) > 0:
+            bmesh.ops.reverse_faces(bm, faces=list(bm.faces))
+        out_mesh = bpy.data.meshes.new(name)
+        bm.to_mesh(out_mesh)
+    finally:
+        bm.free()
+
+    # CRITICAL: append original Main-DB material pointers from source_obj.material_slots
+    # (never emesh.materials from evaluated CoW mesh, which frees on to_mesh_clear()!).
+    for slot in source_obj.material_slots:
+        out_mesh.materials.append(slot.material)
+    out_obj = bpy.data.objects.new(name, out_mesh)
+    out_obj.matrix_world.identity()
+    collection.objects.link(out_obj)
+    return out_obj
+
+
+def build_evaluated_lod0_and_retained(
+    source_obj: bpy.types.Object,
+    depsgraph: bpy.types.Depsgraph,
+    retained_slot_indices: set[int],
+    root_name: str,
+    collection: bpy.types.Collection,
+    retained_decimate_ratio: float = 1.0,
+) -> tuple[bpy.types.Object | None, bpy.types.Object]:
+    """Create modifier-evaluated ``LOD0`` and optional ``Retained`` mesh objects."""
+    eval_obj = source_obj.evaluated_get(depsgraph)
+    emesh = eval_obj.to_mesh()
+    if emesh is None:
+        raise RuntimeError(f"Failed to evaluate mesh datablock for '{source_obj.name}'")
+
+    retained_obj: bpy.types.Object | None = None
+    try:
+        if retained_slot_indices:
+            retained_obj = _copy_evaluated_subset(
+                emesh,
+                source_obj,
+                f"{root_name}_Retained",
+                lambda mi: mi in retained_slot_indices,
+                collection,
+            )
+            if retained_obj is not None and 0.05 <= retained_decimate_ratio < 0.999:
+                dec = retained_obj.modifiers.new("RetainedDecimate", type="DECIMATE")
+                dec.ratio = float(retained_decimate_ratio)
+
+        lod0_obj = _copy_evaluated_subset(
+            emesh,
+            source_obj,
+            f"{root_name}_LOD0",
+            lambda mi: mi not in retained_slot_indices,
+            collection,
+        )
+        if lod0_obj is None:
+            if retained_obj is not None:
+                ret_data = retained_obj.data
+                bpy.data.objects.remove(retained_obj, do_unlink=True)
+                if ret_data is not None and ret_data.users == 0:
+                    bpy.data.meshes.remove(ret_data)
+            raise ValueError(
+                f"LOD0 extraction produced an empty mesh for '{source_obj.name}'"
+            )
+        return retained_obj, lod0_obj
+    finally:
+        eval_obj.to_mesh_clear()
