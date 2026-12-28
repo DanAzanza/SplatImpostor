@@ -59,6 +59,8 @@ def _on_asset_preset_changed(self, _context) -> None:
     self.normal_smoothing = cfg.normal_smoothing
     self.ao_strength = cfg.ao_strength
     self.min_opacity = cfg.min_opacity
+    self.pca_scale_multiplier = cfg.pca_scale_multiplier
+    self.max_anisotropy = cfg.max_anisotropy
     if self.target_object is not None and self.target_object.type == "MESH":
         sync_material_items(self, self.target_object)
     else:
@@ -157,14 +159,14 @@ class SplatImpostorSettings(bpy.types.PropertyGroup):
         name="Alpha Threshold", default=0.5, min=0.0, max=1.0
     )
     pca_scale_multiplier: bpy.props.FloatProperty(
-        name="PCA Scale Mult", default=0.85, min=0.4, max=3.0
+        name="PCA Scale Mult", default=1.15, min=0.4, max=3.0
     )
     ao_strength: bpy.props.FloatProperty(name="AO Strength", default=0.0, min=0.0, max=1.0)
     normal_smoothing: bpy.props.FloatProperty(
         name="Normal Smoothing", default=0.0, min=0.0, max=1.0
     )
-    min_opacity: bpy.props.FloatProperty(name="Min Opacity", default=0.88, min=0.05, max=0.95)
-    max_anisotropy: bpy.props.FloatProperty(name="Max Anisotropy", default=4.0, min=1.0, max=12.0)
+    min_opacity: bpy.props.FloatProperty(name="Min Opacity", default=0.95, min=0.05, max=0.95)
+    max_anisotropy: bpy.props.FloatProperty(name="Max Anisotropy", default=6.0, min=1.0, max=12.0)
     retained_decimate_ratio: bpy.props.FloatProperty(
         name="Retained Decimate", default=1.0, min=0.05, max=1.0
     )

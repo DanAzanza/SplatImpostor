@@ -169,14 +169,14 @@ class SplatConfig:
     lod_counts: tuple[int, ...] = (2000, 600, 180)
     sample_multiplier: int = 16
     alpha_threshold: float = 0.5
-    pca_scale_multiplier: float = 0.85
+    pca_scale_multiplier: float = 1.15
     min_scale_ratio: float = 0.002
     max_scale_ratio: float = 0.12
     min_scale_override: float | None = None
     max_scale_override: float | None = None
-    max_anisotropy: float = 4.0
-    min_opacity: float = 0.88
-    max_opacity: float = 0.98
+    max_anisotropy: float = 6.0
+    min_opacity: float = 0.95
+    max_opacity: float = 0.99
     merge_opacity_gamma: float = 0.70
     normal_smoothing: float = 0.0
     ao_strength: float = 0.0
@@ -195,9 +195,12 @@ class SplatConfig:
                 "normal_mode": NormalMode.CANOPY_RADIAL,
                 "ao_mode": AoMode.RADIAL_SHELL,
                 "alpha_mode": AlphaMode.ALPHA_CLIP,
+                "pca_scale_multiplier": 0.85,
+                "max_anisotropy": 4.0,
                 "normal_smoothing": 0.85,
                 "ao_strength": 0.35,
                 "min_opacity": 0.80,
+                "max_opacity": 0.98,
             }
         else:
             defaults = {
@@ -205,9 +208,12 @@ class SplatConfig:
                 "normal_mode": NormalMode.SURFACE,
                 "ao_mode": AoMode.NONE,
                 "alpha_mode": AlphaMode.IGNORE,
+                "pca_scale_multiplier": 1.15,
+                "max_anisotropy": 6.0,
                 "normal_smoothing": 0.0,
                 "ao_strength": 0.0,
-                "min_opacity": 0.88,
+                "min_opacity": 0.95,
+                "max_opacity": 0.99,
             }
         defaults.update(overrides)
         return cls(**defaults)

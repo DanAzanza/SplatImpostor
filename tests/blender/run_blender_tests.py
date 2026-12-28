@@ -402,7 +402,6 @@ def _test_solid_prop(
     cfg = SplatConfig.for_preset(
         AssetPreset.SOLID_ASSET,
         lod_counts=(2000, 600, 180),
-        pca_scale_multiplier=0.85,
     )
     root, result = generate_splat_impostor_for_object(
         scene=scene,

@@ -101,23 +101,33 @@ def covariance_to_ellipsoid(
 def _cluster_spread(
     pts: Float32Array,
     weights: Float32Array | None,
-) -> tuple[float, int]:
+) -> tuple[float, Float64Array]:
+    default_axis = np.array([1.0, 0.0, 0.0], dtype=np.float64)
     if len(pts) < 2:
-        return 0.0, 0
+        return 0.0, default_axis
+    p64 = pts.astype(np.float64)
     if weights is None:
-        mu = np.mean(pts, axis=0, dtype=np.float64)
-        diff = pts.astype(np.float64) - mu
-        var_axes = np.sum(diff * diff, axis=0)
+        mu = np.mean(p64, axis=0)
+        diff = p64 - mu
+        cov = diff.T @ diff
     else:
         w = weights.astype(np.float64)
         w_sum = float(np.sum(w))
         if w_sum <= 1e-12:
-            return 0.0, 0
-        mu = np.sum(pts.astype(np.float64) * w[:, None], axis=0) / w_sum
-        diff = pts.astype(np.float64) - mu
-        var_axes = np.sum((diff * diff) * w[:, None], axis=0)
-    axis = int(np.argmax(var_axes))
-    return float(np.sum(var_axes)), axis
+            return 0.0, default_axis
+        mu = np.sum(p64 * w[:, None], axis=0) / w_sum
+        diff = p64 - mu
+        cov = (diff * w[:, None]).T @ diff
+    total_sse = float(np.trace(cov))
+    if not np.isfinite(total_sse) or total_sse <= 0.0:
+        return 0.0, default_axis
+    sym = 0.5 * (cov + cov.T)
+    _eigvals, eigvecs = np.linalg.eigh(sym)
+    axis_vec = eigvecs[:, -1].astype(np.float64)
+    dom_i = int(np.argmax(np.abs(axis_vec)))
+    if axis_vec[dom_i] < 0.0:
+        axis_vec = -axis_vec
+    return total_sse, axis_vec
 
 
 def _partition_with_normal_split(
@@ -139,7 +149,7 @@ def _partition_with_normal_split(
         return [all_idx]
 
     counter = 0
-    heap: list[tuple[float, int, int, NDArray[np.intp]]] = []
+    heap: list[tuple[float, int, Float64Array, NDArray[np.intp]]] = []
 
     if normals is not None and k >= 6:
         # Group into the 6 axis-aligned normal octants (only non-empty buckets)
@@ -152,20 +162,20 @@ def _partition_with_normal_split(
             for b in unique_buckets:
                 b_idx = np.nonzero(bucket_id == b)[0].astype(np.intp)
                 w_sub = weights[b_idx] if weights is not None else None
-                sse, axis = _cluster_spread(positions[b_idx], w_sub)
+                sse, axis_vec = _cluster_spread(positions[b_idx], w_sub)
                 counter += 1
-                heapq.heappush(heap, (-sse, counter, axis, b_idx))
+                heapq.heappush(heap, (-sse, counter, axis_vec, b_idx))
 
     if not heap:
         sse0, axis0 = _cluster_spread(positions, weights)
         heap.append((-sse0, counter, axis0, all_idx))
 
     while len(heap) < k:
-        neg_sse, cid, axis, idx = heapq.heappop(heap)
+        neg_sse, cid, axis_vec, idx = heapq.heappop(heap)
         if len(idx) < 2 or -neg_sse <= 0.0:
-            heapq.heappush(heap, (neg_sse, cid, axis, idx))
+            heapq.heappush(heap, (neg_sse, cid, axis_vec, idx))
             break
-        coords = positions[idx, axis]
+        coords = positions[idx].astype(np.float64) @ axis_vec
         order = np.argsort(coords, kind="mergesort")
         mid = len(idx) // 2
         for part in (idx[order[:mid]], idx[order[mid:]]):
