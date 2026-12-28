@@ -72,7 +72,8 @@ class MaterialSampleSource:
     alpha_from_luma: bool = False
     alpha_channel: str = ""
     roughness: float = 0.85
-    specular_ior_level: float = 0.05
+    specular_ior_level: float = 0.50
+    metallic: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -177,8 +178,8 @@ class SplatConfig:
     min_scale_override: float | None = None
     max_scale_override: float | None = None
     max_anisotropy: float = 10.0
-    min_opacity: float = 0.95
-    max_opacity: float = 0.99
+    min_opacity: float = 0.98
+    max_opacity: float = 1.0
     merge_opacity_gamma: float = 0.70
     normal_smoothing: float = 0.0
     ao_strength: float = 0.0
@@ -202,12 +203,12 @@ class SplatConfig:
                 "normal_mode": NormalMode.CANOPY_RADIAL,
                 "ao_mode": AoMode.RADIAL_SHELL,
                 "alpha_mode": AlphaMode.ALPHA_CLIP,
-                "pca_scale_multiplier": 0.85,
+                "pca_scale_multiplier": 0.92,
                 "max_anisotropy": 4.0,
                 "normal_smoothing": 0.85,
-                "ao_strength": 0.35,
-                "min_opacity": 0.80,
-                "max_opacity": 0.98,
+                "ao_strength": 0.55,
+                "min_opacity": 0.90,
+                "max_opacity": 1.0,
                 "lloyd_iterations": 4,
                 "color_weight": 1.8,
                 "normal_weight": 0.0,
@@ -224,8 +225,8 @@ class SplatConfig:
                 "max_anisotropy": 10.0,
                 "normal_smoothing": 0.0,
                 "ao_strength": 0.0,
-                "min_opacity": 0.95,
-                "max_opacity": 0.99,
+                "min_opacity": 0.98,
+                "max_opacity": 1.0,
                 "lloyd_iterations": 4,
                 "color_weight": 3.0,
                 "normal_weight": 2.5,
@@ -436,7 +437,8 @@ class PipelineResult:
     sampled_point_count: int
     filtered_point_count: int
     material_roughness: float = 0.85
-    material_specular_ior_level: float = 0.05
+    material_specular_ior_level: float = 0.50
+    material_metallic: float = 0.0
     config_snapshot: dict[str, Any] = field(default_factory=dict)
 
 

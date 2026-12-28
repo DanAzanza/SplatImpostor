@@ -168,7 +168,8 @@ def extract_material_sources(
         alpha_from_luma = False
         alpha_channel = ""
         roughness_val = 0.85
-        specular_val = 0.05
+        specular_val = 0.50
+        metallic_val = 0.0
 
         if bsdf is not None:
             bc_sock = bsdf.inputs.get("Base Color")
@@ -204,13 +205,30 @@ def extract_material_sources(
                         except (AttributeError, RuntimeError):
                             pass
                     r_vals = r_buf[0::64]
-                    roughness_val = float(np.clip(np.mean(r_vals), 0.30, 0.95))
+                    roughness_val = float(np.clip(np.mean(r_vals), 0.15, 0.95))
                 else:
-                    roughness_val = float(np.clip(float(r_sock.default_value), 0.30, 0.95))
+                    roughness_val = float(np.clip(float(r_sock.default_value), 0.15, 0.95))
 
             sp_sock = bsdf.inputs.get("Specular IOR Level")
             if sp_sock is not None:
-                specular_val = float(np.clip(float(sp_sock.default_value), 0.05, 0.22))
+                specular_val = float(np.clip(float(sp_sock.default_value), 0.05, 0.50))
+
+            m_sock = bsdf.inputs.get("Metallic")
+            if m_sock is not None:
+                m_img, _m_out = _trace_image_node(m_sock)
+                if m_img is not None and int(m_img.size[0]) > 0 and int(m_img.size[1]) > 0:
+                    w_m, h_m = int(m_img.size[0]), int(m_img.size[1])
+                    m_buf = np.empty(w_m * h_m * 4, dtype=np.float32)
+                    try:
+                        m_img.pixels.foreach_get(m_buf)
+                    finally:
+                        try:
+                            m_img.buffers_free()
+                        except (AttributeError, RuntimeError):
+                            pass
+                    metallic_val = float(np.clip(np.mean(m_buf[0::64]), 0.0, 1.0))
+                else:
+                    metallic_val = float(np.clip(float(m_sock.default_value), 0.0, 1.0))
 
         sources[idx] = MaterialSampleSource(
             material_index=idx,
@@ -222,6 +240,7 @@ def extract_material_sources(
             alpha_channel=alpha_channel,
             roughness=roughness_val,
             specular_ior_level=specular_val,
+            metallic=metallic_val,
         )
     return sources
 

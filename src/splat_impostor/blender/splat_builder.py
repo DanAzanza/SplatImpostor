@@ -11,6 +11,7 @@ def create_splat_pointcloud_object(
     cloud: SplatCloud,
     material: bpy.types.Material,
     collection: bpy.types.Collection,
+    cast_shadows: bool = False,
 ) -> bpy.types.Object:
     """Create a native Blender 5.3+ 3D Gaussian Splat PointCloud object from a SplatCloud."""
     n = cloud.count
@@ -62,6 +63,7 @@ def create_splat_pointcloud_object(
 
     pc.materials.append(material)
     obj = bpy.data.objects.new(name, pc)
+    obj.visible_shadow = bool(cast_shadows)
     collection.objects.link(obj)
     return obj
 

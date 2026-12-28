@@ -31,7 +31,8 @@ from .shader import create_relighting_material
 from .splat_builder import create_splat_pointcloud_object
 
 _BUDGET_PRESETS = {
-    "HERO": (3000, 900, 280),
+    "ULTRA": (8000, 2400, 600),
+    "HERO": (4000, 1200, 360),
     "MEDIUM": (2000, 600, 180),
     "DISTANT": (1000, 320, 100),
 }
@@ -126,7 +127,8 @@ class SplatImpostorSettings(bpy.types.PropertyGroup):
         name="Budget Preset",
         items=[
             ("CUSTOM", "Custom", "Use manual LOD splat budgets"),
-            ("HERO", "Hero (3000/900/280)", "High-detail foreground asset"),
+            ("ULTRA", "Ultra (8000/2400/600)", "Maximum fidelity close/mid budget"),
+            ("HERO", "Hero (4000/1200/360)", "High-detail foreground asset"),
             ("MEDIUM", "Medium (2000/600/180)", "Balanced default budget"),
             ("DISTANT", "Distant (1000/320/100)", "Lightweight background asset"),
         ],
@@ -165,8 +167,13 @@ class SplatImpostorSettings(bpy.types.PropertyGroup):
     normal_smoothing: bpy.props.FloatProperty(
         name="Normal Smoothing", default=0.0, min=0.0, max=1.0
     )
-    min_opacity: bpy.props.FloatProperty(name="Min Opacity", default=0.95, min=0.05, max=0.95)
+    min_opacity: bpy.props.FloatProperty(name="Min Opacity", default=0.98, min=0.05, max=1.0)
     max_anisotropy: bpy.props.FloatProperty(name="Max Anisotropy", default=10.0, min=1.0, max=12.0)
+    cast_shadows: bpy.props.BoolProperty(
+        name="Cast Shadows",
+        description="Enable shadow casting on splat PointClouds (off avoids inter-splat self-shadowing)",
+        default=False,
+    )
     retained_decimate_ratio: bpy.props.FloatProperty(
         name="Retained Decimate", default=1.0, min=0.05, max=1.0
     )
@@ -220,6 +227,7 @@ def generate_splat_impostor_for_object(
     vertex_group: str = "",
     retained_decimate_ratio: float = 1.0,
     telemetry_json_path: str | Path | None = None,
+    cast_shadows: bool = False,
 ) -> tuple[bpy.types.Object, PipelineResult]:
     """Generate a SplatImpostor LOD hierarchy (optional retained mesh + LOD0..N splats)."""
     config.validate()
@@ -273,6 +281,7 @@ def generate_splat_impostor_for_object(
         ao_strength=config.ao_strength,
         roughness=result.material_roughness,
         specular_ior_level=result.material_specular_ior_level,
+        metallic=result.material_metallic,
     )
     lod_objects: list[bpy.types.Object] = [lod0_obj]
     for idx, cloud in enumerate(result.lods, start=1):
@@ -281,6 +290,7 @@ def generate_splat_impostor_for_object(
             cloud=cloud,
             material=splat_mat,
             collection=target_col,
+            cast_shadows=cast_shadows,
         )
         lod_objects.append(lod_obj)
 
@@ -353,6 +363,7 @@ class SPLAT_IMPOSTOR_OT_generate(bpy.types.Operator):
             ao_strength=settings.ao_strength,
             normal_smoothing=settings.normal_smoothing,
             min_opacity=settings.min_opacity,
+            max_opacity=1.0,
             max_anisotropy=settings.max_anisotropy,
             min_scale_override=settings.min_scale_override if settings.use_manual_scales else None,
             max_scale_override=settings.max_scale_override if settings.use_manual_scales else None,
@@ -371,6 +382,7 @@ class SPLAT_IMPOSTOR_OT_generate(bpy.types.Operator):
                 retained_material_names=retained_names,
                 vertex_group=settings.vertex_group,
                 retained_decimate_ratio=settings.retained_decimate_ratio,
+                cast_shadows=bool(settings.cast_shadows),
             )
         except Exception as exc:
             self.report({"ERROR"}, str(exc))

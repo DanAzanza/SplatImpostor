@@ -7,7 +7,8 @@ def create_relighting_material(
     name: str,
     ao_strength: float = 0.0,
     roughness: float = 0.85,
-    specular_ior_level: float = 0.05,
+    specular_ior_level: float = 0.50,
+    metallic: float = 0.0,
 ) -> bpy.types.Material:
     """Create or rebuild a dynamically relightable splat material (no emission)."""
     existing = bpy.data.materials.get(name)
@@ -26,6 +27,7 @@ def create_relighting_material(
     bsdf.location = (320, 0)
     bsdf.inputs["Roughness"].default_value = float(roughness)
     bsdf.inputs["Specular IOR Level"].default_value = float(specular_ior_level)
+    bsdf.inputs["Metallic"].default_value = float(max(0.0, min(1.0, metallic)))
     bsdf.inputs["Emission Strength"].default_value = 0.0
 
     attr_albedo = nt.nodes.new("ShaderNodeAttribute")

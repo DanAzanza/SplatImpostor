@@ -178,22 +178,22 @@ def create_solid_prop_fixture(
     """Create a ~0.3m beveled L-shaped hard-surface prop with Mirror + Array + Color Attribute."""
     bm = bmesh.new()
     try:
-        # Base vertical leg on +X side so Mirror(X) forms an arch/U-bracket
+        # Lower wide base on [0, 0.09] so Mirror(X) forms a closed stepped profile
         bmesh.ops.create_cube(
             bm,
             size=1.0,
-            matrix=Matrix.Translation((0.06, 0.0, 0.075)) @ Matrix.Diagonal((0.06, 0.08, 0.15, 1.0)),
+            matrix=Matrix.Translation((0.045, 0.0, 0.04)) @ Matrix.Diagonal((0.09, 0.08, 0.08, 1.0)),
         )
-        # Top bar connecting toward center
+        # Upper stepped turret on [0, 0.055]
         bmesh.ops.create_cube(
             bm,
             size=1.0,
-            matrix=Matrix.Translation((0.03, 0.0, 0.135)) @ Matrix.Diagonal((0.06, 0.08, 0.04, 1.0)),
+            matrix=Matrix.Translation((0.0275, 0.0, 0.115)) @ Matrix.Diagonal((0.055, 0.08, 0.07, 1.0)),
         )
         bmesh.ops.bevel(
             bm,
             geom=list(bm.edges),
-            offset=0.006,
+            offset=0.010,
             segments=2,
             affect="EDGES",
             clamp_overlap=True,

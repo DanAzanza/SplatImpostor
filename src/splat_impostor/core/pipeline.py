@@ -12,6 +12,7 @@ from .clustering import fit_splats_lod1
 from .merging import merge_splat_cloud_with_mapping
 from .models import (
     AlphaMode,
+    AssetPreset,
     LodTelemetry,
     MaterialSampleSource,
     MeshTriangleData,
@@ -106,14 +107,17 @@ def generate_splat_lods(
         for idx, cloud in enumerate(lods)
     ]
 
-    # Compute triangle-count-weighted PBR roughness/specular averages for relighting parity
+    # Compute triangle-count-weighted PBR averages for lighting parity with LOD0
+    spec_cap = 0.22 if cfg.asset_preset == AssetPreset.FOLIAGE_HYBRID else 0.50
     mat_rough = 0.85
-    mat_spec = 0.05
+    mat_spec = 0.05 if cfg.asset_preset == AssetPreset.FOLIAGE_HYBRID else 0.50
+    mat_metallic = 0.0
     if materials:
         unique_mats, counts = np.unique(mesh.material_indices, return_counts=True)
         w_tot = 0.0
         r_acc = 0.0
         s_acc = 0.0
+        m_acc = 0.0
         for mid, cnt in zip(unique_mats, counts):
             src = materials.get(int(mid))
             if src is None:
@@ -121,10 +125,12 @@ def generate_splat_lods(
             w = float(cnt)
             r_acc += w * float(src.roughness)
             s_acc += w * float(src.specular_ior_level)
+            m_acc += w * float(src.metallic)
             w_tot += w
         if w_tot > 0.0:
-            mat_rough = float(np.clip(r_acc / w_tot, 0.30, 0.95))
-            mat_spec = float(np.clip(s_acc / w_tot, 0.05, 0.22))
+            mat_rough = float(np.clip(r_acc / w_tot, 0.15, 0.95))
+            mat_spec = float(np.clip(s_acc / w_tot, 0.05, spec_cap))
+            mat_metallic = float(np.clip(m_acc / w_tot, 0.0, 1.0))
 
     return PipelineResult(
         lods=lods,
@@ -140,5 +146,6 @@ def generate_splat_lods(
         filtered_point_count=filtered.count,
         material_roughness=mat_rough,
         material_specular_ior_level=mat_spec,
+        material_metallic=mat_metallic,
         config_snapshot=_serialize_config(cfg),
     )
