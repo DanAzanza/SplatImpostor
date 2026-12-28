@@ -92,6 +92,58 @@ All three modes use shared datablock instancing with identical deterministic pla
 
 ---
 
+## 50-Model Real-World Stress Test (FabLibrary / Megascans)
+
+To verify stability, binary roundtrip fidelity, and visual parity beyond cherry-picked props, `scripts/benchmark_50_models.py` runs a stratified selection of **50 unique real-world Megascans/FabLibrary assets** across three packs (`African Slate Quarry`: 20, `Junkyard`: 15, `Old Mine`: 15; `44 SOLID_ASSET` + `6 FOLIAGE_HYBRID`, skipping FBX files `> 5 MB`).
+
+All assets were imported into headless **Blender 5.3.1** (`BLENDER_EEVEE`, `384x384`, `24` TAA samples), wired with their sibling 4K PBR textures (including red-channel opacity auto-detection), converted with default budgets (`2000 / 600 / 180` splats), exported to `.splimp`, roundtrip-validated, and compared against `LOD0` geometry-only `.glb` exports. Total runtime: **289.6 s** (~5.8 s/asset incl. import, bake, export, and 7 renders).
+
+Reproduce locally:
+```powershell
+blender --background --factory-startup --python scripts/benchmark_50_models.py -- `
+  --fab-dir "<path-to-FabLibrary>" --limit 50 --out-dir artifacts/benchmark_50
+```
+
+![50-model FabLibrary stress-test gallery (LOD0 vs LOD1 across 16 diverse assets)](docs/images/benchmark_50_mosaic.png)
+
+### Aggregate Results (50 / 50 Succeeded, 0 Crashes)
+
+| Metric | Median | Mean | P10 – P90 | Range / Pass Rate |
+| :--- | ---: | ---: | :--- | :--- |
+| **Pipeline Success / `.splimp` Roundtrip** | — | — | — | **50 / 50 (100.0%)** |
+| **Source Triangles (`LOD0`)** | 13,718 | 18,162 | 5,230 – 28,715 | 24 – 129,112 tris |
+| **Asset Scale (BBox Diagonal)** | 1.61 m | 2.24 m | 0.27 – 4.57 m | 0.14 – 8.30 m |
+| **Generation Time** | 3.97 s | 4.11 s | 3.59 – 4.76 s | 3.49 – 6.18 s |
+| **`.splimp` Size vs. `LOD0` Geo `.glb`** | **87.55 KB** | **87.55 KB** | 87.55 – 87.55 KB | **3.57× median** (up to **63.0×**) |
+| **Silhouette `IoU LOD1` (side)** | **0.908** | 0.866 | 0.789 – 0.950 | **90.0% `>= 0.78`** |
+| **Silhouette `IoU LOD2` (side)** | **0.905** | 0.859 | 0.757 – 0.945 | **94.0% `>= 0.68`** |
+| **Silhouette `IoU Top-Down 60°`** | **0.935** | 0.905 | 0.819 – 0.971 | **92.0% `>= 0.75`** |
+| **`PSNR LOD1` (union mask)** | **23.31 dB** | 23.05 dB | 19.77 – 25.78 dB | 13.03 – 30.09 dB |
+| **`PSNR LOD2` (union mask)** | **22.53 dB** | 22.40 dB | 19.09 – 25.46 dB | 13.16 – 28.16 dB |
+| **Contrast `Luma-Std Ratio`** | 0.788 | 1.014 | 0.629 – 1.074 | **94.0% `>= 0.55`** |
+| **Luminance Delta (`Luma-Δ%`)** | 16.37% | 20.07% | 5.65% – 33.82% | **44.0% `<= 15%`** (66.0% `<= 20%`) |
+| **Dynamic Relighting (min L/R ratio)** | 2.02× | 7.46× | 0.99× – 17.80× | **78.0% `>= 1.25×`** |
+| **Floaters (`> 10%` BBox margin)** | **0.00%** | **0.00%** | 0.00% – 0.00% | **50 / 50 (100.0% zero floaters)** |
+
+*(Multi-mesh FBXs—`ufghbgyfa`, `vdjkbfmiw`, `wcskfaidw`—were cleaned to their largest mesh before generation and rendering to avoid sibling-mesh occlusion during measurement.)*
+
+### Per-Pack & Per-Preset Breakdown
+
+| Group | Assets | Mean Tris | Med. Gen | Med. Geo Ratio | Med. `IoU1` | Med. `IoU2` | Med. `PSNR1` | Med. `Luma-Δ%` | Relight Pass |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **African Slate Quarry** | 20 | 19,596 | 4.00 s | 3.62× | 0.903 | 0.918 | 22.45 dB | 13.42% | 85.0% |
+| **Junkyard** | 15 | 15,556 | 3.75 s | 3.36× | **0.942** | **0.924** | **25.42 dB** | 18.16% | 86.7% |
+| **Old Mine** | 15 | 18,854 | 4.05 s | **3.90×** | 0.862 | 0.857 | 22.86 dB | 21.35% | 60.0% |
+| **`SOLID_ASSET` preset** | 44 | 17,029 | 3.97 s | **3.60×** | **0.912** | **0.911** | **24.00 dB** | 16.37% | 75.0% |
+| **`FOLIAGE_HYBRID` preset** | 6 | 26,465 | 3.99 s | 0.84× | 0.778 | 0.723 | 18.25 dB | 20.48% | **100.0%** |
+
+### Best vs. Hardest Real-World Archetypes
+- **Top 5 by `PSNR LOD1` (all `SOLID_ASSET`, `Junkyard`):** `wcvoegp` (`30.09 dB`, `IoU1 = 0.947`, `LΔ = 3.7%`), `wcljea1` (`28.35 dB`, `IoU1 = 0.949`), `vktifj1ga` (`26.24 dB`), `wcvodih` (`26.01 dB`, `IoU1 = 0.956`), and `wclifak` (`26.00 dB`). Compact, opaque mechanical props and rocks consistently hit **24–30 dB** with near-exact silhouettes (`IoU 0.91–0.96`).
+- **Bottom 5 by `PSNR LOD1` (mostly ultra-sparse foliage & flat rubble):** `wk1ncbxja_VarI` (`18.31 dB`, `IoU1 = 0.888`, `RL = 22.9×`), `uddmcgbia_VarJ` (`18.19 dB`, `IoU1 = 0.593`), `xb5ebhf` (`17.88 dB`, flat rubble pile), `uddmcgbia_VarH` (`17.16 dB`, `IoU1 = 0.668`), and `uddmcgbia_VarG` (`13.03 dB`, `IoU1 = 0.136`, only **24 source triangles / 0.18 m** single alpha-cutout twig where 2,000 splats oversample sub-pixel gaps).
+- **Relighting & `Luma-Δ%` notes:** Only **26.0%** cleared *every* strict single-asset QA gate simultaneously — primarily due to `Luma-Δ <= 15%` (median `16.4%`, with `66.0% <= 20%`, largely from dark metallic/rusty Megascans assets shifting brightness slightly under constant-normal surfel shading) and **11 / 50** assets scoring `< 1.25×` on strict left/right mean-luma ratio. Those 11 are overwhelmingly flat horizontal rails/mounds (`ul4lehiga`, `wcskfaidw`, `xf3pcdc`) or geometrically asymmetric spikes (`tkpmbcnjw`) where top-facing normals or thicker heads dominate mean brightness regardless of sun side. Conversely, **all 6 foliage assets passed relighting (`100%`, `1.41× – 47.8×`)**, and **all 50 assets had `0.00%` floaters**.
+
+---
+
 ## `.splimp` Container Layout (Version 1, Little-Endian)
 - **Header (16 bytes, `<4sHHII`)**: `magic = b"SPIM"`, `version = 1`, `flags = 0`, `json_byte_length` (padded with ASCII `0x20` to a multiple of 16 bytes), `bin_byte_length` (`sum(splat_count) * 32`).
 - **JSON Manifest**: `schema = "splat_impostor/1.0"`, `coordinate_system = "RH_Y_UP"`, `quaternion_order = "XYZW"`, `albedo_encoding = "sRGB8"`, `splat_stride_bytes = 32`, `retained_mesh_asset` (`"<name>.glb"` or `null`), `bounds_min`, `bounds_max`, `canopy_center`, `lods`.
