@@ -131,6 +131,30 @@ def test_separate_alpha_luma_map() -> None:
     assert int(np.count_nonzero(pts.positions[:, 0] > 1.0)) == 0
 
 
+def test_separate_red_channel_alpha_mask() -> None:
+    quad = _make_unit_quad()
+    rgb_tex = np.full((16, 16, 4), [0.3, 0.7, 0.2, 1.0], dtype=np.float32)
+    alpha_tex = np.zeros((16, 16, 4), dtype=np.float32)
+    # Left half: red-only mask (1, 0, 0); right half: green-only (0, 1, 0)
+    alpha_tex[:, :8, 0] = 1.0
+    alpha_tex[:, 8:, 1] = 1.0
+    alpha_tex[:, :, 3] = 1.0
+    materials = {
+        0: MaterialSampleSource(
+            0,
+            "RedMask",
+            texture=TextureBuffer(rgb_tex, is_linear=True),
+            alpha_texture=TextureBuffer(alpha_tex, is_linear=True),
+            alpha_channel="R",
+        )
+    }
+    pts = sample_surface(
+        quad, materials, target_samples=500, alpha_mode=AlphaMode.ALPHA_CLIP, seed=7
+    )
+    assert pts.count == 500
+    assert int(np.count_nonzero(pts.positions[:, 0] > 1.0)) == 0
+
+
 def test_sampling_negative_zero_triangles_and_all_transparent() -> None:
     empty = MeshTriangleData(
         np.zeros((0, 3), np.float32),

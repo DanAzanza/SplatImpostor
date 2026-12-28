@@ -70,6 +70,7 @@ class MaterialSampleSource:
     texture: TextureBuffer | None = None
     alpha_texture: TextureBuffer | None = None
     alpha_from_luma: bool = False
+    alpha_channel: str = ""
 
 
 @dataclass(frozen=True)

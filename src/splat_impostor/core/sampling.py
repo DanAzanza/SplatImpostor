@@ -117,11 +117,17 @@ def _evaluate_material_batch(
                     uv_sub,
                     origin_bottom_left=src.alpha_texture.origin_bottom_left,
                 )
-                a_vals = (
-                    rec709_luminance(a_sampled[:, :3])
-                    if src.alpha_from_luma
-                    else a_sampled[:, 3]
-                )
+                ch = src.alpha_channel.upper() or ("LUMA" if src.alpha_from_luma else "A")
+                if ch == "R":
+                    a_vals = a_sampled[:, 0]
+                elif ch == "G":
+                    a_vals = a_sampled[:, 1]
+                elif ch == "B":
+                    a_vals = a_sampled[:, 2]
+                elif ch == "LUMA":
+                    a_vals = rec709_luminance(a_sampled[:, :3])
+                else:
+                    a_vals = a_sampled[:, 3]
             alpha[mask] = np.clip(a_vals, 0.0, 1.0)
         else:
             alpha[mask] = 1.0

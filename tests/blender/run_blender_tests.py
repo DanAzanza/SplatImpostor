@@ -533,6 +533,31 @@ def _test_bare_mesh_and_negative_scale(scene: bpy.types.Scene) -> None:
     dots = np.sum(l1.canopy_normals * radial, axis=1)
     assert float(np.mean(dots)) > 0.90, f"Negative-scale normals inverted! mean dot={dots.mean():.3f}"
     print(f"  [PASS] Negative-scale mesh normals remain outward (mean dot={dots.mean():.3f})")
+    remove_existing_lod_root("NegScaleSphere_Splat")
+
+    # Parented FBX-style transform check (world_root scale=0.01, rot=90deg X; child local scale=1)
+    world_root = bpy.data.objects.new("world_root", None)
+    world_root.scale = (0.01, 0.01, 0.01)
+    world_root.rotation_euler = (math.pi / 2.0, 0.0, 0.0)
+    scene.collection.objects.link(world_root)
+    parented = create_bare_mesh_fixture(scene, name="ParentedSphere", scale=(1.0, 1.0, 1.0))
+    for v in parented.data.vertices:
+        v.co *= 100.0
+    parented.parent = world_root
+    bpy.context.view_layer.update()
+    p_root, p_res = generate_splat_impostor_for_object(
+        scene=scene, view_layer=bpy.context.view_layer, source_obj=parented, config=cfg
+    )
+    assert 1.0 < p_res.bbox_diagonal < 5.0, (
+        f"Parent world scale ignored! diag={p_res.bbox_diagonal:.3f}m"
+    )
+    assert abs(float(p_root.rotation_euler[0]) - math.pi / 2.0) < 1e-3, (
+        f"Parent world rotation dropped! rot_x={p_root.rotation_euler[0]:.4f}"
+    )
+    print(
+        f"  [PASS] Parented FBX-style transform preserved "
+        f"(diag={p_res.bbox_diagonal:.3f}m, rot_x={p_root.rotation_euler[0]:.4f})"
+    )
 
 
 def main() -> None:

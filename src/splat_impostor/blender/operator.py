@@ -23,6 +23,7 @@ from .lod_switcher import (
 from .mesh_extract import (
     build_evaluated_lod0_and_retained,
     classify_retained_materials,
+    compute_root_and_local_transform,
     extract_material_sources,
     extract_splat_triangles,
 )
@@ -247,6 +248,9 @@ def generate_splat_impostor_for_object(
 
         remove_existing_lod_root(root_name)
         depsgraph = _refresh_depsgraph(view_layer)
+        root_loc, root_euler, _ = compute_root_and_local_transform(
+            source_obj.evaluated_get(depsgraph)
+        )
         retained_obj, lod0_obj = build_evaluated_lod0_and_retained(
             source_obj=source_obj,
             depsgraph=depsgraph,
@@ -278,16 +282,8 @@ def generate_splat_impostor_for_object(
 
     root = setup_distance_lod_hierarchy(
         root_name=root_name,
-        location=(
-            float(source_obj.location[0]),
-            float(source_obj.location[1]),
-            float(source_obj.location[2]),
-        ),
-        rotation_euler=(
-            float(source_obj.rotation_euler[0]),
-            float(source_obj.rotation_euler[1]),
-            float(source_obj.rotation_euler[2]),
-        ),
+        location=root_loc,
+        rotation_euler=root_euler,
         retained_obj=retained_obj,
         lod_objects=lod_objects,
         distances=result.resolved_lod_distances,

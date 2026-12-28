@@ -3,6 +3,7 @@
 import bmesh
 import bpy
 import numpy as np
+from mathutils import Matrix
 
 from ..core.models import (
     NEUTRAL_FALLBACK_ALBEDO,
@@ -24,20 +25,50 @@ def _find_principled_bsdf(mat: bpy.types.Material | None) -> bpy.types.Node | No
     return None
 
 
-def _trace_image_node(socket: bpy.types.NodeSocket | None) -> tuple[bpy.types.Image | None, str]:
-    """Follow upstream links (up to 4 hops) to locate an Image Texture node and output name."""
+_CHANNEL_SOCKET_MAP = {
+    "red": "R",
+    "r": "R",
+    "green": "G",
+    "g": "G",
+    "blue": "B",
+    "b": "B",
+}
+
+
+def compute_root_and_local_transform(
+    eval_obj: bpy.types.Object,
+) -> tuple[tuple[float, float, float], tuple[float, float, float], Matrix]:
+    """Decompose ``eval_obj.matrix_world`` into root (location, euler) and local_to_root matrix."""
+    loc, rot_quat, _scale = eval_obj.matrix_world.decompose()
+    rot_euler = rot_quat.to_euler("XYZ")
+    root_mat = Matrix.Translation(loc) @ rot_quat.to_matrix().to_4x4()
+    local_to_root = root_mat.inverted() @ eval_obj.matrix_world
+    return (
+        (float(loc.x), float(loc.y), float(loc.z)),
+        (float(rot_euler.x), float(rot_euler.y), float(rot_euler.z)),
+        local_to_root,
+    )
+
+
+def _trace_image_channel(
+    socket: bpy.types.NodeSocket | None,
+) -> tuple[bpy.types.Image | None, str, str]:
+    """Follow upstream links (up to 4 hops) to locate an Image Texture, output, and channel."""
     if socket is None or not socket.is_linked:
-        return None, ""
+        return None, "", ""
     visited: set[str] = set()
     cur_link = socket.links[0]
+    channel_override = ""
     for _ in range(4):
         node = cur_link.from_node
         out_name = cur_link.from_socket.name
         if node.name in visited:
             break
         visited.add(node.name)
+        if node.type in {"SEPARATE_COLOR", "SEPRGB"} and not channel_override:
+            channel_override = _CHANNEL_SOCKET_MAP.get(out_name.lower(), "")
         if node.type == "TEX_IMAGE":
-            return getattr(node, "image", None), out_name
+            return getattr(node, "image", None), out_name, channel_override
         next_link = None
         for inp in node.inputs:
             if inp.is_linked:
@@ -46,7 +77,13 @@ def _trace_image_node(socket: bpy.types.NodeSocket | None) -> tuple[bpy.types.Im
         if next_link is None:
             break
         cur_link = next_link
-    return None, ""
+    return None, "", channel_override
+
+
+def _trace_image_node(socket: bpy.types.NodeSocket | None) -> tuple[bpy.types.Image | None, str]:
+    """Follow upstream links (up to 4 hops) to locate an Image Texture node and output name."""
+    img, out_name, _ch = _trace_image_channel(socket)
+    return img, out_name
 
 
 def _read_blender_image(img: bpy.types.Image | None) -> TextureBuffer | None:
@@ -129,6 +166,7 @@ def extract_material_sources(
         tex_buf: TextureBuffer | None = None
         alpha_buf: TextureBuffer | None = None
         alpha_from_luma = False
+        alpha_channel = ""
 
         if bsdf is not None:
             bc_sock = bsdf.inputs.get("Base Color")
@@ -140,10 +178,15 @@ def extract_material_sources(
                 bc_img, _ = _trace_image_node(bc_sock)
                 tex_buf = _read_blender_image(bc_img)
 
-                alpha_img, alpha_out = _trace_image_node(al_sock)
-                if alpha_img is not None and (alpha_img != bc_img or alpha_out != "Alpha"):
+                alpha_img, alpha_out, alpha_ch_override = _trace_image_channel(al_sock)
+                if alpha_img is not None and (
+                    alpha_img != bc_img or alpha_out != "Alpha" or alpha_ch_override
+                ):
                     alpha_buf = _read_blender_image(alpha_img)
-                    alpha_from_luma = alpha_out != "Alpha"
+                    alpha_channel = alpha_ch_override or (
+                        "A" if alpha_out == "Alpha" else "LUMA"
+                    )
+                    alpha_from_luma = alpha_channel == "LUMA"
 
         sources[idx] = MaterialSampleSource(
             material_index=idx,
@@ -152,6 +195,7 @@ def extract_material_sources(
             texture=tex_buf,
             alpha_texture=alpha_buf,
             alpha_from_luma=alpha_from_luma,
+            alpha_channel=alpha_channel,
         )
     return sources
 
@@ -214,11 +258,14 @@ def extract_splat_triangles(
         emesh.vertices.foreach_get("co", v_co)
         v_co = v_co.reshape((n_verts, 3))
 
-        sx, sy, sz = float(obj.scale[0]), float(obj.scale[1]), float(obj.scale[2])
-        obj_scale = np.array([sx, sy, sz], dtype=np.float32)
-        v_co *= obj_scale[None, :]
-        neg_det = (sx * sy * sz) < 0.0
-        inv_scale = np.where(np.abs(obj_scale) > 1e-6, 1.0 / obj_scale, 1.0).astype(np.float32)
+        _, _, local_to_root = compute_root_and_local_transform(eval_obj)
+        mat_3x3 = np.asarray(local_to_root.to_3x3(), dtype=np.float32)
+        trans = np.asarray(local_to_root.to_translation(), dtype=np.float32)
+        v_co = (v_co @ mat_3x3.T + trans[None, :]).astype(np.float32)
+        neg_det = float(np.linalg.det(mat_3x3.astype(np.float64))) < 0.0
+        nrm_mat = np.asarray(
+            local_to_root.to_3x3().inverted_safe().transposed(), dtype=np.float32
+        )
 
         uv_data = None
         uv_layer = emesh.uv_layers.active
@@ -263,7 +310,7 @@ def extract_splat_triangles(
         sel_verts = lt_verts[mask]
         sel_loops = lt_loops[mask]
         sel_mats = lt_mats[mask].astype(np.int32)
-        sel_nrms = lt_nrms[mask] * inv_scale[None, :]
+        sel_nrms = lt_nrms[mask] @ nrm_mat.T
         n_len = np.linalg.norm(sel_nrms, axis=1, keepdims=True)
         sel_nrms = np.where(
             n_len > 1e-8,
@@ -282,7 +329,7 @@ def extract_splat_triangles(
         if hasattr(emesh, "corner_normals") and len(emesh.corner_normals) == len(emesh.loops):
             cn_buf = np.empty(len(emesh.corner_normals) * 3, dtype=np.float32)
             emesh.corner_normals.foreach_get("vector", cn_buf)
-            cn = cn_buf.reshape((len(emesh.loops), 3)) * inv_scale[None, :]
+            cn = cn_buf.reshape((len(emesh.loops), 3)) @ nrm_mat.T
             cn_len = np.linalg.norm(cn, axis=1, keepdims=True)
             cn = np.where(
                 cn_len > 1e-8,
@@ -342,13 +389,13 @@ def extract_splat_triangles(
 def _copy_evaluated_subset(
     emesh: bpy.types.Mesh,
     source_obj: bpy.types.Object,
+    local_to_root: Matrix,
     name: str,
     keep_face_fn,
     collection: bpy.types.Collection,
 ) -> bpy.types.Object | None:
-    """Create a scale-applied object copy from evaluated mesh keeping matching faces."""
-    sx, sy, sz = float(source_obj.scale[0]), float(source_obj.scale[1]), float(source_obj.scale[2])
-    neg_det = (sx * sy * sz) < 0.0
+    """Create a transform-applied object copy from evaluated mesh keeping matching faces."""
+    neg_det = local_to_root.to_3x3().determinant() < 0.0
 
     bm = bmesh.new()
     try:
@@ -359,11 +406,7 @@ def _copy_evaluated_subset(
             return None
         if to_delete:
             bmesh.ops.delete(bm, geom=to_delete, context="FACES")
-        if abs(sx - 1.0) > 1e-6 or abs(sy - 1.0) > 1e-6 or abs(sz - 1.0) > 1e-6:
-            for v in bm.verts:
-                v.co.x *= sx
-                v.co.y *= sy
-                v.co.z *= sz
+        bmesh.ops.transform(bm, matrix=local_to_root, verts=bm.verts)
         if neg_det and len(bm.faces) > 0:
             bmesh.ops.reverse_faces(bm, faces=list(bm.faces))
         out_mesh = bpy.data.meshes.new(name)
@@ -395,12 +438,14 @@ def build_evaluated_lod0_and_retained(
     if emesh is None:
         raise RuntimeError(f"Failed to evaluate mesh datablock for '{source_obj.name}'")
 
+    _, _, local_to_root = compute_root_and_local_transform(eval_obj)
     retained_obj: bpy.types.Object | None = None
     try:
         if retained_slot_indices:
             retained_obj = _copy_evaluated_subset(
                 emesh,
                 source_obj,
+                local_to_root,
                 f"{root_name}_Retained",
                 lambda mi: mi in retained_slot_indices,
                 collection,
@@ -412,6 +457,7 @@ def build_evaluated_lod0_and_retained(
         lod0_obj = _copy_evaluated_subset(
             emesh,
             source_obj,
+            local_to_root,
             f"{root_name}_LOD0",
             lambda mi: mi not in retained_slot_indices,
             collection,
