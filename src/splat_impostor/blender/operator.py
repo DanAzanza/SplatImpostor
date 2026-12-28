@@ -22,6 +22,7 @@ from .lod_switcher import (
 )
 from .mesh_extract import (
     build_evaluated_lod0_and_retained,
+    build_shadow_proxy_mesh,
     classify_retained_materials,
     compute_root_and_local_transform,
     extract_material_sources,
@@ -62,6 +63,7 @@ def _on_asset_preset_changed(self, _context) -> None:
     self.min_opacity = cfg.min_opacity
     self.pca_scale_multiplier = cfg.pca_scale_multiplier
     self.max_anisotropy = cfg.max_anisotropy
+    self.use_shadow_proxy = preset == AssetPreset.SOLID_ASSET
     if self.target_object is not None and self.target_object.type == "MESH":
         sync_material_items(self, self.target_object)
     else:
@@ -174,6 +176,11 @@ class SplatImpostorSettings(bpy.types.PropertyGroup):
         description="Enable shadow casting on splat PointClouds (off avoids inter-splat self-shadowing)",
         default=False,
     )
+    use_shadow_proxy: bpy.props.BoolProperty(
+        name="Shadow Proxy Mesh",
+        description="Add an invisible inward-shrunk ~300-tri mesh for clean ground shadows on LOD1-3 without splat self-shadowing",
+        default=True,
+    )
     retained_decimate_ratio: bpy.props.FloatProperty(
         name="Retained Decimate", default=1.0, min=0.05, max=1.0
     )
@@ -228,6 +235,7 @@ def generate_splat_impostor_for_object(
     retained_decimate_ratio: float = 1.0,
     telemetry_json_path: str | Path | None = None,
     cast_shadows: bool = False,
+    use_shadow_proxy: bool | None = None,
 ) -> tuple[bpy.types.Object, PipelineResult]:
     """Generate a SplatImpostor LOD hierarchy (optional retained mesh + LOD0..N splats)."""
     config.validate()
@@ -294,6 +302,21 @@ def generate_splat_impostor_for_object(
         )
         lod_objects.append(lod_obj)
 
+    resolve_proxy = (
+        (config.asset_preset == AssetPreset.SOLID_ASSET and not cast_shadows)
+        if use_shadow_proxy is None
+        else bool(use_shadow_proxy)
+    )
+    shadow_proxy_obj: bpy.types.Object | None = None
+    if resolve_proxy and not cast_shadows:
+        shadow_proxy_obj = build_shadow_proxy_mesh(
+            lod0_obj=lod0_obj,
+            root_name=root_name,
+            bbox_diagonal=result.bbox_diagonal,
+            collection=target_col,
+            view_layer=view_layer,
+        )
+
     root = setup_distance_lod_hierarchy(
         root_name=root_name,
         location=root_loc,
@@ -303,6 +326,7 @@ def generate_splat_impostor_for_object(
         distances=result.resolved_lod_distances,
         camera=scene.camera,
         collection=target_col,
+        shadow_proxy_obj=shadow_proxy_obj,
     )
 
     view_layer.update()
@@ -383,6 +407,7 @@ class SPLAT_IMPOSTOR_OT_generate(bpy.types.Operator):
                 vertex_group=settings.vertex_group,
                 retained_decimate_ratio=settings.retained_decimate_ratio,
                 cast_shadows=bool(settings.cast_shadows),
+                use_shadow_proxy=bool(settings.use_shadow_proxy),
             )
         except Exception as exc:
             self.report({"ERROR"}, str(exc))

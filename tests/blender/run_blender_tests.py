@@ -428,6 +428,25 @@ def _test_solid_prop(
     assert bpy.data.objects.get("SolidProp_Splat_Retained") is None, (
         "SOLID_ASSET must NOT generate a retained mesh"
     )
+    proxy_obj = bpy.data.objects.get("SolidProp_Splat_ShadowProxy")
+    assert proxy_obj is not None and proxy_obj.get("spim_role") == "shadow_proxy", (
+        "SOLID_ASSET must attach an inward-shrunk shadow_proxy child"
+    )
+    assert proxy_obj.visible_shadow is True and proxy_obj.visible_camera is False
+    proxy_obj.data.calc_loop_triangles()
+    assert len(proxy_obj.data.loop_triangles) <= 400, (
+        f"Shadow proxy too dense: {len(proxy_obj.data.loop_triangles)} tris"
+    )
+    # Keep shadow proxy hidden during camera-only LOD0/LOD1 mask renders
+    if proxy_obj.animation_data is not None:
+        for fc in proxy_obj.animation_data.drivers:
+            fc.mute = True
+    proxy_obj.hide_viewport = True
+    proxy_obj.hide_render = True
+    print(
+        f"  [PASS] Shadow proxy attached ({len(proxy_obj.data.loop_triangles)} tris, "
+        "visible_shadow=True, visible_camera=False)"
+    )
     lod_objs = [
         bpy.data.objects["SolidProp_Splat_LOD0"],
         bpy.data.objects["SolidProp_Splat_LOD1"],

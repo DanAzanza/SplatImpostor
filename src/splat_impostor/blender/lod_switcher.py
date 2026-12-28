@@ -79,12 +79,13 @@ def bind_camera_to_lod_root(
     root: bpy.types.Object,
     camera: bpy.types.Object | None,
 ) -> int:
-    """Bind all ``spim_role == 'splat_lod'`` children under ``root`` to ``camera``."""
+    """Bind all ``spim_role == 'splat_lod'`` and ``'shadow_proxy'`` children to ``camera``."""
     lod_children = sorted(
         [c for c in root.children if c.get("spim_role") == "splat_lod"],
         key=lambda o: int(o.get("spim_lod_level", 99)),
     )
-    if not lod_children:
+    proxy_children = [c for c in root.children if c.get("spim_role") == "shadow_proxy"]
+    if not lod_children and not proxy_children:
         return 0
     installed = 0
     for idx, child in enumerate(lod_children):
@@ -96,6 +97,15 @@ def bind_camera_to_lod_root(
         expr = _lod_hide_expression(idx, len(lod_children))
         for prop in ("hide_viewport", "hide_render"):
             _attach_hide_driver(child, root, camera, prop, expr)
+            installed += 1
+    for proxy in proxy_children:
+        _clear_visibility_drivers(proxy)
+        if camera is None:
+            proxy.hide_viewport = True
+            proxy.hide_render = True
+            continue
+        for prop in ("hide_viewport", "hide_render"):
+            _attach_hide_driver(proxy, root, camera, prop, "dist < d1")
             installed += 1
     return installed
 
@@ -109,6 +119,7 @@ def setup_distance_lod_hierarchy(
     distances: tuple[float, float, float],
     camera: bpy.types.Object | None,
     collection: bpy.types.Collection,
+    shadow_proxy_obj: bpy.types.Object | None = None,
 ) -> bpy.types.Object:
     """Create the Asset-Root empty, parent optional retained mesh + LOD0..N, attach drivers."""
     root = bpy.data.objects.new(f"{root_name}_Root", None)
@@ -143,6 +154,11 @@ def setup_distance_lod_hierarchy(
         obj.matrix_parent_inverse.identity()
         obj["spim_role"] = "splat_lod"
         obj["spim_lod_level"] = level
+
+    if shadow_proxy_obj is not None:
+        shadow_proxy_obj.parent = root
+        shadow_proxy_obj.matrix_parent_inverse.identity()
+        shadow_proxy_obj["spim_role"] = "shadow_proxy"
 
     bind_camera_to_lod_root(root, camera)
     return root

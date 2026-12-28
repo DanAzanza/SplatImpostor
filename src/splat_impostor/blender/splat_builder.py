@@ -12,6 +12,7 @@ def create_splat_pointcloud_object(
     material: bpy.types.Material,
     collection: bpy.types.Collection,
     cast_shadows: bool = False,
+    cycles_opacity_boost: float = 2.5,
 ) -> bpy.types.Object:
     """Create a native Blender 5.3+ 3D Gaussian Splat PointCloud object from a SplatCloud."""
     n = cloud.count
@@ -31,7 +32,11 @@ def create_splat_pointcloud_object(
 
     radiance = np.empty((n, 4), dtype=np.float32)
     radiance[:, :3] = np.clip(cloud.albedo, 0.0, 1.0)
-    radiance[:, 3] = np.clip(cloud.opacity, 0.0, 1.0)
+    # Boost Blender-internal render opacity for solid Cycles ray convergence;
+    # the custom "opacity" attribute (used by .splimp export) stays strictly in [0, 1].
+    radiance[:, 3] = np.clip(cloud.opacity, 0.0, 1.0) * np.float32(
+        max(float(cycles_opacity_boost), 1.0)
+    )
     pc.attributes.new("radiance:base", "FLOAT4", "POINT").data.foreach_set(
         "vector", np.ascontiguousarray(radiance, dtype=np.float32).ravel()
     )
@@ -64,6 +69,9 @@ def create_splat_pointcloud_object(
     pc.materials.append(material)
     obj = bpy.data.objects.new(name, pc)
     obj.visible_shadow = bool(cast_shadows)
+    if not cast_shadows:
+        obj.visible_diffuse = False
+        obj.visible_glossy = False
     collection.objects.link(obj)
     return obj
 

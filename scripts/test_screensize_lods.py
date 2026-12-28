@@ -347,17 +347,21 @@ def _compute_metrics(
 
 def _collect_lods(
     root: bpy.types.Object,
-) -> tuple[bpy.types.Object, bpy.types.Object | None, list[bpy.types.Object]]:
+) -> tuple[bpy.types.Object, bpy.types.Object | None, bpy.types.Object | None, list[bpy.types.Object]]:
     lod0 = next(c for c in root.children if c.get("spim_role") == "splat_lod" and c.type == "MESH")
     retained = next(
         (c for c in root.children if c.get("spim_role") == "retained_mesh" and c.type == "MESH"),
+        None,
+    )
+    proxy = next(
+        (c for c in root.children if c.get("spim_role") == "shadow_proxy" and c.type == "MESH"),
         None,
     )
     splats = sorted(
         [c for c in root.children if c.get("spim_role") == "splat_lod" and c.type == "POINTCLOUD"],
         key=lambda o: int(o.get("spim_lod_level", 99)),
     )
-    return lod0, retained, splats
+    return lod0, retained, proxy, splats
 
 
 def _position_cam_for_fraction(
@@ -385,6 +389,7 @@ def _run_asset(
     td_path: Path,
 ) -> tuple[
     dict[str, Any],
+    list[tuple[str, np.ndarray]],
     list[tuple[str, np.ndarray]],
     list[tuple[str, np.ndarray]],
     list[tuple[str, np.ndarray]],
@@ -421,7 +426,7 @@ def _run_asset(
     root0, res0 = generate_splat_impostor_for_object(
         scene=scene, view_layer=view_layer, source_obj=mesh_obj, config=cfg0
     )
-    lod0, retained, _splats0 = _collect_lods(root0)
+    lod0, retained, proxy0, _splats0 = _collect_lods(root0)
     base_objs = [lod0] + ([retained] if retained is not None else [])
     _bmin, _bmax, center, extent = _bbox_world(base_objs)
     height_z = max(float(extent.z), 0.05)
@@ -434,7 +439,7 @@ def _run_asset(
     centers_xy: dict[float, tuple[float, float]] = {}
     dists: dict[float, float] = {}
     ret_set = {retained} if retained is not None else set()
-    all0 = [lod0, *_splats0] + list(ret_set)
+    all0 = [lod0, *_splats0] + list(ret_set) + ([proxy0] if proxy0 is not None else [])
 
     for eng in ("BLENDER_EEVEE", "CYCLES"):
         _set_engine(scene, eng, CYCLES_TRANS_BOUNCES)
@@ -454,6 +459,8 @@ def _run_asset(
     sheet_imgs: dict[str, np.ndarray] = {}
     gen_times_s: dict[str, float] = {}
     cycles_bounce_probe: dict[str, Any] = {}
+    ground_shadow_row: list[tuple[str, np.ndarray]] = []
+    ground_shadow_psnr: dict[str, float] = {}
     mat_info = {
         "roughness": round(res0.material_roughness, 3),
         "specular_ior_level": round(res0.material_specular_ior_level, 3),
@@ -471,9 +478,9 @@ def _run_asset(
                 scene=scene, view_layer=view_layer, source_obj=mesh_obj, config=cfg
             )
             gen_times_s[b_label] = round(time.perf_counter() - t0, 2)
-        lod0_b, retained_b, splats_b = _collect_lods(root)
+        lod0_b, retained_b, proxy_b, splats_b = _collect_lods(root)
         ret_b = {retained_b} if retained_b is not None else set()
-        all_b = [lod0_b, *splats_b] + list(ret_b)
+        all_b = [lod0_b, *splats_b] + list(ret_b) + ([proxy_b] if proxy_b is not None else [])
 
         for eng in ("BLENDER_EEVEE", "CYCLES"):
             _set_engine(scene, eng, CYCLES_TRANS_BOUNCES)
@@ -506,6 +513,53 @@ def _run_asset(
                         ),
                         "bounces_24": eng_bucket[f"lod{f_idx + 1}_{tag}"],
                     }
+
+        # Ground-shadow proof on SOLID_ASSET Hero budget (4K splats + shrunk proxy)
+        if b_label == "hero" and preset == AssetPreset.SOLID_ASSET and proxy_b is not None:
+            bpy.ops.mesh.primitive_plane_add(
+                size=max(diag * 5.0, 4.0), location=(center.x, center.y, _bmin.z)
+            )
+            floor = bpy.context.active_object
+            fmat = bpy.data.materials.new(f"{asset_id}_FloorMat")
+            fbsdf = next(n for n in fmat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+            fbsdf.inputs["Base Color"].default_value = (0.72, 0.72, 0.72, 1.0)
+            fbsdf.inputs["Roughness"].default_value = 0.90
+            floor.data.materials.append(fmat)
+
+            prev_res = (scene.render.resolution_x, scene.render.resolution_y)
+            scene.render.resolution_x = 360
+            scene.render.resolution_y = 360
+            cam.location = center + side_dir * (diag * 2.25) + Vector((0.0, 0.0, diag * 0.85))
+            _point_at(cam, center)
+            view_layer.update()
+
+            short_g = asset_id[:6].upper()
+            for eng in ("BLENDER_EEVEE", "CYCLES"):
+                _set_engine(scene, eng, CYCLES_TRANS_BOUNCES)
+                et = "EE" if eng == "BLENDER_EEVEE" else "CY"
+                _mute_drivers_and_show_only(all_b + [floor], {lod0_b, floor})
+                g0 = _render(scene, td_path / f"{asset_id}_{et}_g0.png")
+                _mute_drivers_and_show_only(all_b + [floor], {splats_b[0], proxy_b, floor})
+                gp = _render(scene, td_path / f"{asset_id}_{et}_gp.png")
+                _mute_drivers_and_show_only(all_b + [floor], {splats_b[0], floor})
+                gn = _render(scene, td_path / f"{asset_id}_{et}_gn.png")
+                mse_p = float(np.mean((g0[..., :3] - gp[..., :3]) ** 2))
+                mse_n = float(np.mean((g0[..., :3] - gn[..., :3]) ** 2))
+                psnr_p = round(10.0 * math.log10(1.0 / max(mse_p, 1e-10)), 2)
+                psnr_n = round(10.0 * math.log10(1.0 / max(mse_n, 1e-10)), 2)
+                ground_shadow_psnr[f"{et}_with_proxy_db"] = psnr_p
+                ground_shadow_psnr[f"{et}_no_shadow_db"] = psnr_n
+                ground_shadow_row.extend(
+                    [
+                        (f"{short_g} {et} L0", g0),
+                        (f"{et} PRX {psnr_p:.1f}DB", gp),
+                        (f"{et} NO {psnr_n:.1f}DB", gn),
+                    ]
+                )
+
+            scene.render.resolution_x, scene.render.resolution_y = prev_res
+            bpy.data.objects.remove(floor, do_unlink=True)
+            bpy.data.materials.remove(fmat)
 
     short = asset_id[:8].upper()
     ee_h = metrics_by_engine["BLENDER_EEVEE"]["hero"]
@@ -545,9 +599,10 @@ def _run_asset(
         "extracted_pbr": mat_info,
         "gen_times_s": gen_times_s,
         "metrics": metrics_by_engine,
+        "ground_shadow_psnr": ground_shadow_psnr or None,
         "cycles_transparent_bounce_probe": cycles_bounce_probe or None,
     }
-    return summary, row_eevee, row_cycles, row_compare
+    return summary, row_eevee, row_cycles, row_compare, ground_shadow_row
 
 
 def main() -> int:
@@ -559,6 +614,7 @@ def main() -> int:
     eevee_tiles: list[tuple[str, np.ndarray]] = []
     cycles_tiles: list[tuple[str, np.ndarray]] = []
     compare_tiles: list[tuple[str, np.ndarray]] = []
+    shadow_tiles: list[tuple[str, np.ndarray]] = []
     results: list[dict[str, Any]] = []
 
     t_all = time.perf_counter()
@@ -566,13 +622,14 @@ def main() -> int:
         td_path = Path(td)
         for asset_id, rel_path, preset in ASSET_SPECS:
             print(f"\n=== EEVEE+CYCLES SCREENSIZE TEST: {asset_id} ({preset.value}) ===", flush=True)
-            s, r_ee, r_cy, r_cmp = _run_asset(
+            s, r_ee, r_cy, r_cmp, r_sh = _run_asset(
                 fab_dir, asset_id, rel_path, preset, args.width, args.height, td_path
             )
             results.append(s)
             eevee_tiles.extend(r_ee)
             cycles_tiles.extend(r_cy)
             compare_tiles.extend(r_cmp)
+            shadow_tiles.extend(r_sh)
             for eng in ("BLENDER_EEVEE", "CYCLES"):
                 for b_label, _counts, _m in BUDGET_SPECS:
                     b = s["metrics"][eng][b_label]
@@ -595,9 +652,12 @@ def main() -> int:
     p1 = out_dir / "screensize_eevee_fixed_1to1.png"
     p2 = out_dir / "screensize_cycles_fixed_1to1.png"
     p3 = out_dir / "screensize_eevee_vs_cycles_50pct.png"
+    p4 = out_dir / "screensize_ground_shadow_eevee_cycles.png"
     _save_rgba_topdown(compose_contact_sheet(eevee_tiles, cols=6, pad=6, header_h=28), p1)
     _save_rgba_topdown(compose_contact_sheet(cycles_tiles, cols=6, pad=6, header_h=28), p2)
     _save_rgba_topdown(compose_contact_sheet(compare_tiles, cols=5, pad=6, header_h=28), p3)
+    if shadow_tiles:
+        _save_rgba_topdown(compose_contact_sheet(shadow_tiles, cols=6, pad=6, header_h=28), p4)
 
     summary_path = out_dir / "screensize_summary.json"
     summary_path.write_text(

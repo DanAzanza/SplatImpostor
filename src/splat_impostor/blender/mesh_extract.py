@@ -519,3 +519,72 @@ def build_evaluated_lod0_and_retained(
         return retained_obj, lod0_obj
     finally:
         eval_obj.to_mesh_clear()
+
+
+def build_shadow_proxy_mesh(
+    lod0_obj: bpy.types.Object,
+    root_name: str,
+    bbox_diagonal: float,
+    collection: bpy.types.Collection,
+    view_layer: bpy.types.ViewLayer,
+    target_tris: int = 300,
+) -> bpy.types.Object | None:
+    """Build an invisible inward-shrunk low-poly mesh that casts clean shadows on meshes."""
+    if lod0_obj.type != "MESH" or lod0_obj.data is None:
+        return None
+    src_mesh = lod0_obj.data
+    if len(src_mesh.polygons) < 4:
+        return None
+
+    src_mesh.calc_loop_triangles()
+    n_tris = len(src_mesh.loop_triangles)
+
+    temp_mesh = src_mesh.copy()
+    temp_mesh.materials.clear()
+    temp_obj = bpy.data.objects.new(f"{root_name}_ShadowProxyTmp", temp_mesh)
+    temp_obj.matrix_world.identity()
+    collection.objects.link(temp_obj)
+    try:
+        if n_tris > target_tris:
+            mod_dec = temp_obj.modifiers.new("ProxyDecimate", type="DECIMATE")
+            mod_dec.ratio = float(max(0.005, min(1.0, float(target_tris) / float(n_tris))))
+        shrink = max(0.003, float(bbox_diagonal) * 0.018)
+        mod_disp = temp_obj.modifiers.new("ProxyShrink", type="DISPLACE")
+        mod_disp.strength = -shrink
+        mod_disp.mid_level = 0.0
+
+        view_layer.update()
+        depsgraph = getattr(view_layer, "depsgraph", None)
+        if depsgraph is None and bpy.context is not None:
+            depsgraph = bpy.context.evaluated_depsgraph_get()
+        if depsgraph is None:
+            return None
+        eval_obj = temp_obj.evaluated_get(depsgraph)
+        emesh = eval_obj.to_mesh()
+        if emesh is None:
+            return None
+        try:
+            proxy_mesh = emesh.copy()
+            proxy_mesh.name = f"{root_name}_ShadowProxy"
+            proxy_mesh.materials.clear()
+        finally:
+            eval_obj.to_mesh_clear()
+    finally:
+        bpy.data.objects.remove(temp_obj, do_unlink=True)
+        if temp_mesh.users == 0:
+            bpy.data.meshes.remove(temp_mesh)
+
+    if len(proxy_mesh.polygons) == 0:
+        bpy.data.meshes.remove(proxy_mesh)
+        return None
+
+    proxy_obj = bpy.data.objects.new(f"{root_name}_ShadowProxy", proxy_mesh)
+    proxy_obj.matrix_world.identity()
+    proxy_obj.visible_camera = False
+    proxy_obj.visible_diffuse = False
+    proxy_obj.visible_glossy = False
+    proxy_obj.visible_transmission = False
+    proxy_obj.visible_volume_scatter = False
+    proxy_obj.visible_shadow = True
+    collection.objects.link(proxy_obj)
+    return proxy_obj

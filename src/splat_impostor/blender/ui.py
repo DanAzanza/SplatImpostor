@@ -55,6 +55,7 @@ class SPLAT_IMPOSTOR_PT_main(bpy.types.Panel):
         col.prop(settings, "min_opacity")
         col.prop(settings, "max_anisotropy")
         col.prop(settings, "cast_shadows")
+        col.prop(settings, "use_shadow_proxy")
         col.prop(settings, "retained_decimate_ratio")
         box.prop(settings, "use_manual_scales")
         if settings.use_manual_scales:

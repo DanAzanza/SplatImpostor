@@ -185,10 +185,10 @@ class SplatConfig:
     ao_strength: float = 0.0
     ao_min: float = 0.35
     outlier_grid_res: int = 24
-    lloyd_iterations: int = 4
-    color_weight: float = 3.0
+    lloyd_iterations: int = 6
+    color_weight: float = 10.0
     normal_weight: float = 2.5
-    feature_split_weight: float = 2.0
+    feature_split_weight: float = 5.0
     area_calibration: bool = True
     lod_distance_ratios: tuple[float, float, float] = (2.5, 6.0, 12.0)
     lod_distances_override: tuple[float, float, float] | None = None
@@ -203,16 +203,16 @@ class SplatConfig:
                 "normal_mode": NormalMode.CANOPY_RADIAL,
                 "ao_mode": AoMode.RADIAL_SHELL,
                 "alpha_mode": AlphaMode.ALPHA_CLIP,
-                "pca_scale_multiplier": 0.92,
-                "max_anisotropy": 4.0,
-                "normal_smoothing": 0.85,
+                "pca_scale_multiplier": 0.95,
+                "max_anisotropy": 6.0,
+                "normal_smoothing": 0.50,
                 "ao_strength": 0.55,
                 "min_opacity": 0.90,
                 "max_opacity": 1.0,
-                "lloyd_iterations": 4,
-                "color_weight": 1.8,
+                "lloyd_iterations": 6,
+                "color_weight": 4.5,
                 "normal_weight": 0.0,
-                "feature_split_weight": 1.0,
+                "feature_split_weight": 3.0,
                 "area_calibration": False,
             }
         else:
@@ -227,10 +227,10 @@ class SplatConfig:
                 "ao_strength": 0.0,
                 "min_opacity": 0.98,
                 "max_opacity": 1.0,
-                "lloyd_iterations": 4,
-                "color_weight": 3.0,
+                "lloyd_iterations": 6,
+                "color_weight": 10.0,
                 "normal_weight": 2.5,
-                "feature_split_weight": 2.0,
+                "feature_split_weight": 5.0,
                 "area_calibration": True,
             }
         defaults.update(overrides)
