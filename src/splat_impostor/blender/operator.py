@@ -166,7 +166,7 @@ class SplatImpostorSettings(bpy.types.PropertyGroup):
         name="Normal Smoothing", default=0.0, min=0.0, max=1.0
     )
     min_opacity: bpy.props.FloatProperty(name="Min Opacity", default=0.95, min=0.05, max=0.95)
-    max_anisotropy: bpy.props.FloatProperty(name="Max Anisotropy", default=6.0, min=1.0, max=12.0)
+    max_anisotropy: bpy.props.FloatProperty(name="Max Anisotropy", default=10.0, min=1.0, max=12.0)
     retained_decimate_ratio: bpy.props.FloatProperty(
         name="Retained Decimate", default=1.0, min=0.05, max=1.0
     )
@@ -271,6 +271,8 @@ def generate_splat_impostor_for_object(
     splat_mat = create_relighting_material(
         name=f"{root_name}_RelightMat",
         ao_strength=config.ao_strength,
+        roughness=result.material_roughness,
+        specular_ior_level=result.material_specular_ior_level,
     )
     lod_objects: list[bpy.types.Object] = [lod0_obj]
     for idx, cloud in enumerate(result.lods, start=1):

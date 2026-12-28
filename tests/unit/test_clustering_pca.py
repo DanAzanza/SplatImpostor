@@ -147,3 +147,72 @@ def test_lod1_rejects_empty_samples_and_non_finite_cloud() -> None:
     )
     with pytest.raises(ValueError, match="Non-finite"):
         assert_cloud_finite(inf_cloud)
+
+
+def test_slic_3d_lloyd_reduces_color_bleed_and_is_deterministic() -> None:
+    rng = np.random.default_rng(2026)
+    xs = rng.uniform(-1.0, 1.0, size=1200).astype(np.float32)
+    ys = rng.uniform(-0.5, 0.5, size=1200).astype(np.float32)
+    zs = np.zeros_like(xs)
+    positions = np.stack([xs, ys, zs], axis=1)
+    normals = np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (1200, 1))
+    # Diagonal two-color seam so axis/initial splits straddle the boundary
+    blue = np.array([0.05, 0.12, 0.70], dtype=np.float32)
+    yellow = np.array([0.92, 0.85, 0.10], dtype=np.float32)
+    is_yellow = (xs + 0.6 * ys) > 0.0
+    albedo = np.where(is_yellow[:, None], yellow[None, :], blue[None, :]).astype(np.float32)
+    pts = SampledPoints(positions, normals, albedo, np.ones(1200, np.float32), total_area=2.0)
+    bmin, bmax = np.min(positions, axis=0), np.max(positions, axis=0)
+
+    cfg_no_lloyd = SplatConfig.for_preset(
+        AssetPreset.SOLID_ASSET, lod_counts=(64, 24, 8), lloyd_iterations=0, feature_split_weight=0.0
+    )
+    cfg_slic = SplatConfig.for_preset(
+        AssetPreset.SOLID_ASSET, lod_counts=(64, 24, 8), lloyd_iterations=4, color_weight=3.0
+    )
+    c_base = fit_splats_lod1(pts, bmin, bmax, cfg_no_lloyd)
+    c_slic_1 = fit_splats_lod1(pts, bmin, bmax, cfg_slic)
+    c_slic_2 = fit_splats_lod1(pts, bmin, bmax, cfg_slic)
+
+    assert np.array_equal(c_slic_1.positions, c_slic_2.positions)
+    assert np.array_equal(c_slic_1.albedo, c_slic_2.albedo)
+    # Distance to nearest pure color measures boundary bleed across the seam
+    def _mean_bleed(cols: np.ndarray) -> float:
+        db = np.linalg.norm(cols - blue[None, :], axis=1)
+        dy = np.linalg.norm(cols - yellow[None, :], axis=1)
+        return float(np.mean(np.minimum(db, dy)))
+
+    assert _mean_bleed(c_slic_1.albedo) < _mean_bleed(c_base.albedo)
+    assert np.all(np.abs(np.linalg.norm(c_slic_1.rotations, axis=1) - 1.0) < 1e-5)
+    assert np.all(np.abs(np.linalg.norm(c_slic_1.canopy_normals, axis=1) - 1.0) < 1e-5)
+
+
+def test_feature_adaptive_split_allocates_more_splats_to_detail_region() -> None:
+    rng = np.random.default_rng(99)
+    n_half = 800
+    x_l = rng.uniform(-1.0, -0.01, size=n_half).astype(np.float32)
+    y_l = rng.uniform(-0.5, 0.5, size=n_half).astype(np.float32)
+    x_r = rng.uniform(0.01, 1.0, size=n_half).astype(np.float32)
+    y_r = rng.uniform(-0.5, 0.5, size=n_half).astype(np.float32)
+    positions = np.stack(
+        [np.concatenate([x_l, x_r]), np.concatenate([y_l, y_r]), np.zeros(2 * n_half, np.float32)],
+        axis=1,
+    )
+    normals = np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (2 * n_half, 1))
+    col_l = np.full((n_half, 3), 0.5, dtype=np.float32)
+    checker = ((np.floor(x_r * 6.0) + np.floor(y_r * 6.0)) % 2 == 0).astype(np.float32)
+    col_r = np.where(checker[:, None] > 0.5, 0.95, 0.05).astype(np.float32)
+    col_r = np.broadcast_to(col_r, (n_half, 3)).copy()
+    albedo = np.concatenate([col_l, col_r], axis=0)
+    pts = SampledPoints(positions, normals, albedo, np.ones(2 * n_half, np.float32), total_area=2.0)
+
+    cfg = SplatConfig.for_preset(
+        AssetPreset.SOLID_ASSET,
+        lod_counts=(80, 24, 8),
+        lloyd_iterations=0,
+        feature_split_weight=2.0,
+    )
+    cloud = fit_splats_lod1(pts, np.min(positions, axis=0), np.max(positions, axis=0), cfg)
+    flat_cnt = int(np.count_nonzero(cloud.positions[:, 0] < 0.0))
+    detail_cnt = int(np.count_nonzero(cloud.positions[:, 0] >= 0.0))
+    assert detail_cnt > flat_cnt, f"Expected more splats on textured half: {detail_cnt} vs {flat_cnt}"

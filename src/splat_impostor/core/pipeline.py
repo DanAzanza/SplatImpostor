@@ -106,6 +106,26 @@ def generate_splat_lods(
         for idx, cloud in enumerate(lods)
     ]
 
+    # Compute triangle-count-weighted PBR roughness/specular averages for relighting parity
+    mat_rough = 0.85
+    mat_spec = 0.05
+    if materials:
+        unique_mats, counts = np.unique(mesh.material_indices, return_counts=True)
+        w_tot = 0.0
+        r_acc = 0.0
+        s_acc = 0.0
+        for mid, cnt in zip(unique_mats, counts):
+            src = materials.get(int(mid))
+            if src is None:
+                continue
+            w = float(cnt)
+            r_acc += w * float(src.roughness)
+            s_acc += w * float(src.specular_ior_level)
+            w_tot += w
+        if w_tot > 0.0:
+            mat_rough = float(np.clip(r_acc / w_tot, 0.30, 0.95))
+            mat_spec = float(np.clip(s_acc / w_tot, 0.05, 0.22))
+
     return PipelineResult(
         lods=lods,
         telemetry=telemetry,
@@ -118,5 +138,7 @@ def generate_splat_lods(
         resolved_lod_distances=lod_distances,
         sampled_point_count=sampled.count,
         filtered_point_count=filtered.count,
+        material_roughness=mat_rough,
+        material_specular_ior_level=mat_spec,
         config_snapshot=_serialize_config(cfg),
     )

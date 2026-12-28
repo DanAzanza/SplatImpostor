@@ -167,6 +167,8 @@ def extract_material_sources(
         alpha_buf: TextureBuffer | None = None
         alpha_from_luma = False
         alpha_channel = ""
+        roughness_val = 0.85
+        specular_val = 0.05
 
         if bsdf is not None:
             bc_sock = bsdf.inputs.get("Base Color")
@@ -188,6 +190,28 @@ def extract_material_sources(
                     )
                     alpha_from_luma = alpha_channel == "LUMA"
 
+            r_sock = bsdf.inputs.get("Roughness")
+            if r_sock is not None:
+                r_img, _r_out = _trace_image_node(r_sock)
+                if r_img is not None and int(r_img.size[0]) > 0 and int(r_img.size[1]) > 0:
+                    w_r, h_r = int(r_img.size[0]), int(r_img.size[1])
+                    r_buf = np.empty(w_r * h_r * 4, dtype=np.float32)
+                    try:
+                        r_img.pixels.foreach_get(r_buf)
+                    finally:
+                        try:
+                            r_img.buffers_free()
+                        except (AttributeError, RuntimeError):
+                            pass
+                    r_vals = r_buf[0::64]
+                    roughness_val = float(np.clip(np.mean(r_vals), 0.30, 0.95))
+                else:
+                    roughness_val = float(np.clip(float(r_sock.default_value), 0.30, 0.95))
+
+            sp_sock = bsdf.inputs.get("Specular IOR Level")
+            if sp_sock is not None:
+                specular_val = float(np.clip(float(sp_sock.default_value), 0.05, 0.22))
+
         sources[idx] = MaterialSampleSource(
             material_index=idx,
             name=mat.name,
@@ -196,6 +220,8 @@ def extract_material_sources(
             alpha_texture=alpha_buf,
             alpha_from_luma=alpha_from_luma,
             alpha_channel=alpha_channel,
+            roughness=roughness_val,
+            specular_ior_level=specular_val,
         )
     return sources
 

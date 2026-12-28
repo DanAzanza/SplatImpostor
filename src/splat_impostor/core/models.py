@@ -71,6 +71,8 @@ class MaterialSampleSource:
     alpha_texture: TextureBuffer | None = None
     alpha_from_luma: bool = False
     alpha_channel: str = ""
+    roughness: float = 0.85
+    specular_ior_level: float = 0.05
 
 
 @dataclass(frozen=True)
@@ -174,7 +176,7 @@ class SplatConfig:
     max_scale_ratio: float = 0.12
     min_scale_override: float | None = None
     max_scale_override: float | None = None
-    max_anisotropy: float = 6.0
+    max_anisotropy: float = 10.0
     min_opacity: float = 0.95
     max_opacity: float = 0.99
     merge_opacity_gamma: float = 0.70
@@ -182,6 +184,11 @@ class SplatConfig:
     ao_strength: float = 0.0
     ao_min: float = 0.35
     outlier_grid_res: int = 24
+    lloyd_iterations: int = 4
+    color_weight: float = 3.0
+    normal_weight: float = 2.5
+    feature_split_weight: float = 2.0
+    area_calibration: bool = True
     lod_distance_ratios: tuple[float, float, float] = (2.5, 6.0, 12.0)
     lod_distances_override: tuple[float, float, float] | None = None
     seed: int = 42
@@ -201,6 +208,11 @@ class SplatConfig:
                 "ao_strength": 0.35,
                 "min_opacity": 0.80,
                 "max_opacity": 0.98,
+                "lloyd_iterations": 4,
+                "color_weight": 1.8,
+                "normal_weight": 0.0,
+                "feature_split_weight": 1.0,
+                "area_calibration": False,
             }
         else:
             defaults = {
@@ -209,11 +221,16 @@ class SplatConfig:
                 "ao_mode": AoMode.NONE,
                 "alpha_mode": AlphaMode.IGNORE,
                 "pca_scale_multiplier": 1.15,
-                "max_anisotropy": 6.0,
+                "max_anisotropy": 10.0,
                 "normal_smoothing": 0.0,
                 "ao_strength": 0.0,
                 "min_opacity": 0.95,
                 "max_opacity": 0.99,
+                "lloyd_iterations": 4,
+                "color_weight": 3.0,
+                "normal_weight": 2.5,
+                "feature_split_weight": 2.0,
+                "area_calibration": True,
             }
         defaults.update(overrides)
         return cls(**defaults)
@@ -296,6 +313,10 @@ class SplatConfig:
             raise ValueError("ao_min must lie in [0.0, 1.0]")
         if self.outlier_grid_res < 4:
             raise ValueError("outlier_grid_res must be >= 4")
+        if self.lloyd_iterations < 0:
+            raise ValueError("lloyd_iterations must be >= 0")
+        if self.color_weight < 0.0 or self.normal_weight < 0.0 or self.feature_split_weight < 0.0:
+            raise ValueError("color_weight, normal_weight, and feature_split_weight must be >= 0")
         r1, r2, r3 = self.lod_distance_ratios
         if not (0.0 < r1 < r2 < r3):
             raise ValueError(
@@ -414,6 +435,8 @@ class PipelineResult:
     resolved_lod_distances: tuple[float, float, float]
     sampled_point_count: int
     filtered_point_count: int
+    material_roughness: float = 0.85
+    material_specular_ior_level: float = 0.05
     config_snapshot: dict[str, Any] = field(default_factory=dict)
 
 

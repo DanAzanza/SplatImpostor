@@ -10,6 +10,7 @@ from .clustering import (
     assert_cloud_finite,
     covariance_to_ellipsoid,
     quaternion_wxyz_to_rotation_matrix,
+    relax_clusters_slic_3d,
 )
 from .models import AoMode, NormalMode, SplatCloud, SplatConfig
 
@@ -137,10 +138,35 @@ def merge_splat_cloud_with_mapping(
 
     diag = float(np.linalg.norm((bbox_max - bbox_min).astype(np.float64)))
     eff_min, eff_max = config.resolve_scale_bounds(diag)
-    split_normals = child.canopy_normals if config.normal_mode == NormalMode.SURFACE else None
+    is_surface = config.normal_mode == NormalMode.SURFACE
     groups = _partition_with_normal_split(
-        child.positions, k, normals=split_normals, weights=child.weights
+        child.positions,
+        k,
+        normals=child.canopy_normals if is_surface else None,
+        weights=child.weights,
+        albedo=child.albedo,
+        feature_split_weight=config.feature_split_weight * 0.5,
+        normal_octant_split=is_surface,
     )
+    if config.lloyd_iterations > 0 and len(groups) > 1:
+        ext = np.maximum((bbox_max - bbox_min).astype(np.float64), 1e-4)
+        est_area = float(np.sum(np.pi * child.scales[:, 0] * child.scales[:, 1]))
+        if est_area <= 1e-8:
+            est_area = float(ext[0] * ext[1] + ext[1] * ext[2] + ext[2] * ext[0])
+        groups = relax_clusters_slic_3d(
+            positions=child.positions,
+            normals=child.canopy_normals,
+            albedo=child.albedo,
+            clusters=groups,
+            total_area=est_area,
+            bbox_min=bbox_min,
+            bbox_max=bbox_max,
+            min_scale=eff_min,
+            iterations=min(2, config.lloyd_iterations),
+            normal_weight=(config.normal_weight * 0.75) if is_surface else 0.0,
+            color_weight=config.color_weight * 0.75,
+            weights=child.weights,
+        )
     m = len(groups)
     center = 0.5 * (bbox_min.astype(np.float64) + bbox_max.astype(np.float64))
     half_extents = np.maximum(
