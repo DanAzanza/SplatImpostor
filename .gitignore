@@ -1,0 +1,21 @@
+# Python caches & bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments & build artifacts
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+
+# Blender backup files
+*.blend1
+*.blend2
+
+# Generated Visual-QA renders and runtime outputs
+artifacts/

@@ -1,0 +1,19 @@
+[project]
+name = "foliage-splat-lod"
+version = "0.1.0"
+description = "Hybrid dynamically relightable Gaussian Splat LOD generator for Blender 5.3+"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests/unit"]
+addopts = "-ra"
+
+[tool.pyright]
+pythonVersion = "3.13"
+include = ["src/foliage_splat_lod/core", "tests/unit"]
+extraPaths = ["src"]
+typeCheckingMode = "standard"
+reportMissingImports = true
+reportMissingTypeStubs = false
