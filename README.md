@@ -11,7 +11,7 @@
 
 ## Installation & Quickstart
 
-1. Download `splat_impostor-0.1.0.zip` from [GitHub Releases](https://github.com/DanAzanza/SplatImpostor/releases).
+1. Download `splat_impostor-0.2.0.zip` from [GitHub Releases](https://github.com/DanAzanza/SplatImpostor/releases).
 2. In **Blender 5.3+**, go to **Edit → Preferences → Get Extensions → ∨ → Install from Disk…** and select the ZIP.
 3. Select a **Mesh** object, press `N` in the 3D Viewport, and open the **SplatImpostor** tab.
 4. Pick a preset (`SOLID_ASSET` or `FOLIAGE_HYBRID`) and budget (`MEDIUM`, `HERO`, `ULTRA`, or `DISTANT`), then click **Generate Splat Impostor LODs**.
