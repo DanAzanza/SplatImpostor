@@ -15,7 +15,8 @@ Instead of baked view-dependent radiance, each splat stores pure linear `albedo`
 - **3D-SLIC Lloyd Relaxation, Feature-Adaptive Density & Area-Calibrated Surfels**:
   - Deterministic $O(N \log K)$ principal-axis k-d initialization boosted by local color & normal variance (allocating more splats to brick joints, rims, and creases instead of flat uniform regions).
   - Grid-accelerated pure-NumPy **3D-SLIC local Lloyd relaxation** over position, normal, and linear albedo (exact budget preservation, sharp color seams, and color-aware hierarchical merging across `LOD1 -> LOD2 -> LOD3`).
-  - Area-calibrated tangent surfel fitting with bounded curvature sagitta offset (`SOLID_ASSET`) and source-matched PBR roughness / capped specular sheen (`<= 0.22`) for closer visual parity with `LOD0`.
+  - Area-calibrated tangent surfel fitting with bounded curvature sagitta offset (`SOLID_ASSET`), source-matched PBR `Roughness` / `Metallic` / preset-aware `Specular IOR Level` (`<= 0.50` solid, `<= 0.22` foliage), and `ULTRA (8000/2400/600)` / `HERO (4000/1200/360)` / `MEDIUM (2000/600/180)` / `DISTANT (1000/320/100)` budgets.
+  - **Self-Shadow-Free Splats + Automatic `ShadowProxy` Mesh**: Splat PointClouds disable inter-splat self-shadowing (`visible_shadow = False`, `visible_diffuse = False`, `visible_glossy = False`) to eliminate diagonal fish-scale shading and Cycles bounce occlusion, while an inward-shrunk ~300-tri `ShadowProxy` (`visible_camera = False, visible_shadow = True`, active on `LOD1–3`) casts crisp ground shadows in both EEVEE and Cycles (ignored by `.splimp` export). Cycles uses an internal `2.5×` `radiance:base.w` boost while keeping `.splimp` opacity strictly in `[0, 1]`.
   - Scale-invariant clamps (`min_scale`, `max_scale`) and preview distances derived from the bounding-box diagonal $D$.
 - **Evaluated Modifiers & Parent Transforms**: `LOD0`, `retained_mesh`, sampling, and `.glb` export evaluate active modifiers (Mirror, Array, Subsurf, Bevel, GeoNodes, Decimate), decompose full `matrix_world` hierarchies (including FBX `world_root` scale/rotation), and handle negative object scales cleanly.
 - **Compact `.splimp` Binary Format (`b"SPIM"`, v1, 32 B/splat)**: Little-endian, 16-byte-aligned container pairing an optional `<name>.glb` (`retained_mesh_asset` or `null`) with GPU-ready Y-Up splat LOD payloads.
@@ -144,6 +145,57 @@ blender --background --factory-startup --python scripts/benchmark_50_models.py -
 
 ---
 
+## Screen-Size Verification (`50% / 25% / 12.5%`), Cycles Parity & Shadow Proxy
+
+After eliminating inter-splat self-shadowing, matching `Metallic` / `Specular IOR Level`, adding Cycles ray-visibility + opacity parity (`2.5×` internal `radiance:base.w`), tuning edge-sharp 3D-SLIC (`color_weight = 10.0`, `feature_split_weight = 5.0`, `lloyd_iterations = 6`), and attaching the automatic inward-shrunk ~300-tri `ShadowProxy`, three 4K Megascans assets were evaluated at exact vertical screen heights (`50% / 25% / 12.5%` on `1280×720`) in both **EEVEE** (`64` TAA samples) and **Cycles** (`32` CPU samples, denoised).
+
+Reproduce locally:
+```powershell
+blender --background --factory-startup --python scripts/test_screensize_lods.py -- `
+  --fab-dir "<path-to-FabLibrary>" --out-dir artifacts/screensize_qa
+```
+
+| Asset | Engine / Budget | `50%` (`LOD1`) | `25%` (`LOD2`) | `12.5%` (`LOD3`) | Ground-Shadow PSNR (vs. No Shadow) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`uiujbcxva`** (metallic barrel, `Metal=1.0`) | **EEVEE** `2k / 600 / 180` | `26.34 dB` · `LΔ 0.2%` · `A 0.970` | `27.28 dB` · `IoU 0.952` | `26.34 dB` · `IoU 0.889` | — |
+| | **EEVEE** `4k / 1.2k / 360` | **`27.16 dB`** · `LΔ 0.6%` · `A 0.961` | **`27.84 dB`** · `IoU 0.965` | **`28.64 dB`** · `IoU 0.937` | **`28.43 dB`** (`+5.81 dB`) |
+| | **EEVEE** `8k / 2.4k / 600` | **`27.39 dB`** · `LΔ 0.4%` · `A 0.947` | **`29.08 dB`** · `IoU 0.975` | **`29.69 dB`** · `IoU 0.957` | — |
+| | **Cycles** `4k / 1.2k / 360` | **`26.21 dB`** · `LΔ 0.2%` · **`A 1.000`** | **`26.54 dB`** · `IoU 0.958` | **`26.87 dB`** · `IoU 0.919` | **`29.10 dB`** (`+6.56 dB`) |
+| **`xiwcfassc`** (pallet + tarp, `Metal=0.0`) | **EEVEE** `4k / 1.2k / 360` | **`21.79 dB`** · `LΔ 0.1%` · `A 0.968` | **`22.68 dB`** · `IoU 0.929` | `19.88 dB` · `IoU 0.822` | **`27.21 dB`** (`+2.72 dB`) |
+| | **EEVEE** `8k / 2.4k / 600` | **`22.42 dB`** · `LΔ 0.6%` · `A 0.957` | **`23.41 dB`** · `IoU 0.941` | **`22.03 dB`** · `IoU 0.889` | — |
+| | **Cycles** `4k / 1.2k / 360` | `20.67 dB` · `LΔ 4.1%` · **`A 1.000`** | `20.52 dB` · `IoU 0.916` | `19.08 dB` · `IoU 0.795` | **`25.93 dB`** (`+2.93 dB`) |
+| **`wk1ncbxja_VarA`** (42k-tri shrub) | **EEVEE** `4k / 1.2k / 360` | **`21.02 dB`** · `LΔ 3.2%` · `A 0.818` | **`21.23 dB`** · `IoU 0.902` | **`21.67 dB`** · `IoU 0.904` | — |
+| | **Cycles** `4k / 1.2k / 360` | `19.63 dB` · `LΔ 19.9%` · `A 0.945` | `20.07 dB` · `IoU 0.891` | `20.11 dB` · `IoU 0.892` | — |
+
+*(Before these fixes, `uiujbcxva` at `50%` scored `21.56 dB / LΔ 27.4%` in EEVEE with visible diagonal fish-scale self-shadowing; `Cycles` `transparent_max_bounces = 8` vs. `24` produced identical results on `wk1ncbxja_VarA`.)*
+
+![1:1 native-pixel comparison at 50% screen height across EEVEE (LOD0, 4K, 8K) and Cycles (LOD0, 4K)](docs/images/screensize_eevee_vs_cycles_50pct.png)
+
+![Ground-shadow comparison with the automatic ~300-tri ShadowProxy vs. no shadow in EEVEE and Cycles](docs/images/screensize_ground_shadow_eevee_cycles.png)
+
+---
+
+## Honest Verdict: Are 3D Gaussian Splats Viable as Game LODs?
+
+Testing this prototype end-to-end across 50 real 4K Megascans assets, 2,000-instance scattered fields, EEVEE, and Cycles led to a clear, pragmatic conclusion:
+
+**For traditional mesh-based open-world games, classic Octahedral Impostors (such as RAGE / Unreal *ImpostorBaker* / Unity *Amplify*) remain the better choice.**
+
+| Criterion | Decimate Mesh LOD | Octahedral Impostor | SplatImpostor (3DGS LOD) |
+| :--- | :--- | :--- | :--- |
+| **Draw Geometry (far LOD)** | Hundreds–thousands of tris | **2 triangles (1 quad)** | Hundreds–thousands of overlapping ellipsoids |
+| **Texture / Edge Sharpness** | **Full 4K UV detail** | **High (baked atlas views + parallax)** | Soft above ~25% screen height (1 color per splat) |
+| **VRAM / Streaming per Asset** | Low geo + full PBR textures | `4–16 MB` atlas (Albedo/Normal/Depth) | **`87.5 KB` fixed (no textures at LOD1–3)** |
+| **View-Angle Parallax** | Exact 3D | Quantized cells (slight morphing) | **Continuous 3D volume** (VR / steep flyovers) |
+| **Deferred Lighting & Shadows** | Native G-buffer | Native G-buffer + Pixel-Depth-Offset | Needs `ShadowProxy` / sorted blending (no self-shadow) |
+| **Best Fit** | **`LOD0–LOD1` (`> 25%` screen)** | **Open-world horizon (`<= 25%`)** | **Extreme VRAM budgets, dense foliage, native 3DGS worlds** |
+
+**Bottom line:** `SplatImpostor` is a working, fast, dynamically relightable research/production tool (`1.8×–4.4×` faster than No LOD and `14%–18%` faster than Decimate Mesh LODs in our 500–2,000-instance EEVEE field benchmark, with a `87.5 KB` texture-free `.splimp` bundle). Even so, for most conventional mesh-based games the strongest LOD chain remains:
+
+`Mesh LOD0 -> Mesh LOD1/2 (> 25% screen height) -> Octahedral Impostor (or SplatImpostor under tight atlas VRAM budgets / native 3DGS pipelines)`
+
+---
+
 ## `.splimp` Container Layout (Version 1, Little-Endian)
 - **Header (16 bytes, `<4sHHII`)**: `magic = b"SPIM"`, `version = 1`, `flags = 0`, `json_byte_length` (padded with ASCII `0x20` to a multiple of 16 bytes), `bin_byte_length` (`sum(splat_count) * 32`).
 - **JSON Manifest**: `schema = "splat_impostor/1.0"`, `coordinate_system = "RH_Y_UP"`, `quaternion_order = "XYZW"`, `albedo_encoding = "sRGB8"`, `splat_stride_bytes = 32`, `retained_mesh_asset` (`"<name>.glb"` or `null`), `bounds_min`, `bounds_max`, `canopy_center`, `lods`.
@@ -179,4 +231,5 @@ Visual-QA contact sheets, renders, `telemetry.json`, and `metrics.json` are gene
 - Complex procedural shader graphs (noise/mix/math chains driving `Base Color`) are not baked; extraction reads `Image Texture -> Color Attribute / Vertex Color -> Principled BSDF Base Color -> Neutral Gray (0.5, 0.5, 0.5)`.
 - Static impostors only: armatures, skeletal animations, and shape keys are baked at the currently evaluated pose.
 - Camera distance drivers (`LOC_DIFF`) track `scene.camera`, not free 3D viewport orbit.
-- Relighting shader verification targets **EEVEE** (`surface_render_method = 'DITHERED'`).
+- Relighting shader verification targets **EEVEE** (`surface_render_method = 'DITHERED'`). Against high-contrast bright white floors in Blender 5.3.1, stochastic `DITHERED` alpha still lets ~`3–4%` faint floor speckles bleed through dark solid splats (and EEVEE lacks per-pair shadow exclusion for the `ShadowProxy`); sorted alpha-blending rasterizers do not exhibit this artifact.
+- In Blender 5.3.1 **Cycles**, native `GAUSSIAN_SPLAT` ray integration produces faint cellular shading blotches on smooth solids up close and darkens foliage by ~`20%` (`transparent_max_bounces = 8` and `24` behave identically).
