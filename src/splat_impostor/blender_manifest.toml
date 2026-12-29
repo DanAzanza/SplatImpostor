@@ -1,13 +1,20 @@
 schema_version = "1.0.0"
 
 id = "splat_impostor"
-version = "0.2.0"
+version = "0.1.0"
 name = "SplatImpostor"
-tagline = "Convert arbitrary 3D meshes or hybrid foliage into dynamically relightable Gaussian Splat LODs"
+tagline = "Relightable Gaussian Splat impostor LODs for arbitrary meshes"
 maintainer = "SplatImpostor Contributors"
 type = "add-on"
 
 blender_version_min = "5.3.0"
 license = [
     "SPDX:GPL-3.0-or-later",
+]
+
+[build]
+paths_exclude_pattern = [
+    "__pycache__/",
+    "*.py[cod]",
+    ".DS_Store",
 ]

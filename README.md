@@ -1,5 +1,10 @@
 # SplatImpostor
 
+[![CI](https://github.com/DanAzanza/SplatImpostor/actions/workflows/ci.yml/badge.svg)](https://github.com/DanAzanza/SplatImpostor/actions/workflows/ci.yml)
+![Blender 5.3+](https://img.shields.io/badge/Blender-5.3%2B-E87D0D?logo=blender&logoColor=white)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
+![Pyright: Standard](https://img.shields.io/badge/Pyright-standard-3178C6)
+
 **SplatImpostor** is a Blender 5.3+ extension that converts arbitrary 3D meshes (props, architecture, vehicles, statues from `0.2 m` to `40 m`) **and** hybrid vegetation assets into dynamically relightable, hierarchical **3D Gaussian Splat LODs** without spherical harmonics (SH).
 
 Instead of baked view-dependent radiance, each splat stores pure linear `albedo`, a surface or canopy normal, scalar `ao`, `opacity`, and a hierarchical `parent_index` for smooth bottom-up moment matching (`LOD1 -> LOD2 -> LOD3`).
@@ -21,6 +26,22 @@ Instead of baked view-dependent radiance, each splat stores pure linear `albedo`
 - **Evaluated Modifiers & Parent Transforms**: `LOD0`, `retained_mesh`, sampling, and `.glb` export evaluate active modifiers (Mirror, Array, Subsurf, Bevel, GeoNodes, Decimate), decompose full `matrix_world` hierarchies (including FBX `world_root` scale/rotation), and handle negative object scales cleanly.
 - **Compact `.splimp` Binary Format (`b"SPIM"`, v1, 32 B/splat)**: Little-endian, 16-byte-aligned container pairing an optional `<name>.glb` (`retained_mesh_asset` or `null`) with GPU-ready Y-Up splat LOD payloads.
 - **Clean Architecture**: Pure Python stdlib + NumPy in `src/splat_impostor/core/` (zero `bpy` imports); thin Blender 5.3+ adapter in `src/splat_impostor/blender/`.
+
+---
+
+## Installation & Quickstart
+
+### Installation
+1. Download `splat_impostor-0.1.0.zip` from the [GitHub Releases](https://github.com/DanAzanza/SplatImpostor/releases) page.
+2. Open **Blender 5.3+** and navigate to **Edit → Preferences → Get Extensions**.
+3. Open the top-right dropdown menu (∨) → **Install from Disk…** and select `splat_impostor-0.1.0.zip`.
+4. Ensure **SplatImpostor** is enabled in the extension list.
+
+### Quickstart
+1. Select a target **Mesh** object in the 3D Viewport.
+2. Press `N` to open the sidebar and switch to the **SplatImpostor** tab.
+3. Choose an asset preset (**`SOLID_ASSET`** for full-mesh props/architecture or **`FOLIAGE_HYBRID`** for retained trunks + alpha-masked foliage cards) and a splat budget (`MEDIUM`, `HERO`, `ULTRA`, or `DISTANT`).
+4. Click **Generate Splat Impostor LODs**, then optionally **Export Engine Bundle** to write `<asset>.splimp` (plus `<asset>.glb` when a retained mesh is present).
 
 ---
 
@@ -214,7 +235,7 @@ Testing this prototype end-to-end across 50 real 4K Megascans assets, 2,000-inst
 # Host unit tests (pure NumPy core)
 py -m pytest tests/unit -v
 
-# Strict static type check on core + unit tests
+# Static type check (pyright standard mode) on core + unit tests
 pyright src/splat_impostor/core tests/unit
 
 # Headless Blender 5.3+ E2E suite (solid_prop, bare_mesh, foliage_hybrid) & Visual-QA
@@ -233,3 +254,9 @@ Visual-QA contact sheets, renders, `telemetry.json`, and `metrics.json` are gene
 - Camera distance drivers (`LOC_DIFF`) track `scene.camera`, not free 3D viewport orbit.
 - Relighting shader verification targets **EEVEE** (`surface_render_method = 'DITHERED'`). Against high-contrast bright white floors in Blender 5.3.1, stochastic `DITHERED` alpha still lets ~`3–4%` faint floor speckles bleed through dark solid splats (and EEVEE lacks per-pair shadow exclusion for the `ShadowProxy`); sorted alpha-blending rasterizers do not exhibit this artifact.
 - In Blender 5.3.1 **Cycles**, native `GAUSSIAN_SPLAT` ray integration produces faint cellular shading blotches on smooth solids up close and darkens foliage by ~`20%` (`transparent_max_bounces = 8` and `24` behave identically).
+
+---
+
+## License
+
+SplatImpostor is licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`). See [LICENSE](LICENSE) for details.
