@@ -1,17 +1,15 @@
 """Headless Blender 5.3+ E2E test suite & Dual Visual-QA runner for SplatImpostor.
 
 Tests all 3 fixtures:
-  1. `foliage_hybrid` (regression: retained trunk + Decimate GLB + `.splimp`, LOD switch, Visual-QA)
-  2. `solid_prop`     (0.3m Mirror+Array+VertexColor, full-mesh `.splimp` with null retained, Visual-QA)
+  1. `foliage_hybrid` (regression: retained trunk + Decimate evaluation, LOD switch, Visual-QA)
+  2. `solid_prop`     (0.3m Mirror+Array+VertexColor, full-mesh splats + shadow proxy, Visual-QA)
   3. `bare_mesh`      (0 material slots neutral gray fallback + negative-scale outward normals)
 """
 
 import argparse
 import json
 import math
-import struct
 import sys
-import tempfile
 from pathlib import Path
 
 import bpy
@@ -26,21 +24,14 @@ for p in (str(SRC_DIR), str(TESTS_BLENDER_DIR)):
         sys.path.insert(0, p)
 
 import splat_impostor  # noqa: E402
-from splat_impostor.blender.export_op import export_engine_bundle  # noqa: E402
 from splat_impostor.blender.lod_switcher import remove_existing_lod_root  # noqa: E402
 from splat_impostor.blender.operator import generate_splat_impostor_for_object  # noqa: E402
 from splat_impostor.core import (  # noqa: E402
     NEUTRAL_FALLBACK_ALBEDO,
-    SPLIMP_HEADER_STRUCT,
-    SPLIMP_MAGIC,
-    SPLIMP_NO_PARENT,
     AssetPreset,
     SplatConfig,
     compose_contact_sheet,
     evaluate_visual_qa,
-    read_splimp,
-    unpack_splimp_to_splat_cloud,
-    zup_to_yup_vectors,
 )
 from test_fixtures import (  # noqa: E402
     create_bare_mesh_fixture,
@@ -137,22 +128,6 @@ def _render_to_array(scene: bpy.types.Scene, out_path: Path) -> np.ndarray:
     bpy.ops.render.render(write_still=True)
     assert out_path.exists() and out_path.stat().st_size > 500, f"Empty render: {out_path}"
     return _load_rgba_topdown(out_path)
-
-
-def _glb_triangle_and_bounds(glb_path: Path) -> tuple[int, np.ndarray, np.ndarray]:
-    raw = glb_path.read_bytes()
-    g_magic, g_ver, _g_len = struct.unpack_from("<4sII", raw, 0)
-    assert g_magic == b"glTF" and g_ver == 2
-    g_json_len, _ = struct.unpack_from("<II", raw, 12)
-    gltf = json.loads(raw[20 : 20 + g_json_len].decode("utf-8"))
-    prim = gltf["meshes"][0]["primitives"][0]
-    pos_acc = gltf["accessors"][prim["attributes"]["POSITION"]]
-    tri_count = gltf["accessors"][prim["indices"]]["count"] // 3
-    return (
-        int(tri_count),
-        np.array(pos_acc["min"], dtype=np.float32),
-        np.array(pos_acc["max"], dtype=np.float32),
-    )
 
 
 def _render_visual_qa_set(
@@ -334,37 +309,23 @@ def _test_foliage_hybrid(
     settings.asset_preset = "FOLIAGE_HYBRID"
     print("  [PASS] Preset & target material sync clears stale retained flags")
 
-    # Export bundle and assert Decimate modifier was APPLIED in exported GLB
-    # (even when retained_obj is hidden in viewport by user)
+    # Verify RetainedDecimate modifier reduces triangle count via depsgraph evaluation
     retained.data.calc_loop_triangles()
     raw_trunk_tris = len(retained.data.loop_triangles)
-    prev_retained_vp = retained.hide_viewport
-    retained.hide_viewport = True
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    eval_obj = retained.evaluated_get(depsgraph)
+    eval_mesh = eval_obj.to_mesh()
     try:
-        with tempfile.TemporaryDirectory(prefix="spim_tree_") as tmpdir:
-            glb_path, splimp_path, manifest = export_engine_bundle(
-                scene, bpy.context.view_layer, root, tmpdir, asset_name="TestTreeBundle"
-            )
-            assert glb_path is not None and glb_path.exists()
-            assert splimp_path.exists()
-            assert manifest["retained_mesh_asset"] == "TestTreeBundle.glb"
-            glb_tris, _glb_min, _glb_max = _glb_triangle_and_bounds(glb_path)
-            assert glb_tris < raw_trunk_tris, (
-                f"RetainedDecimate was NOT applied in GLB: {glb_tris} >= {raw_trunk_tris}"
-            )
-            raw_fs = splimp_path.read_bytes()
-            magic, ver, flags, jlen, blen = SPLIMP_HEADER_STRUCT.unpack_from(raw_fs, 0)
-            assert magic == SPLIMP_MAGIC and ver == 1 and flags == 0
-            assert jlen % 16 == 0 and blen == (2000 + 600 + 180) * 32
-            _, arrays = read_splimp(splimp_path)
-            assert bool(np.all(arrays[-1]["parent_index"] == SPLIMP_NO_PARENT))
-            print(
-                f"  [PASS] Export: GLB={glb_path.stat().st_size / 1024:.2f} KB "
-                f"(decimated {raw_trunk_tris}->{glb_tris} tris), "
-                f"SPLIMP={splimp_path.stat().st_size / 1024:.2f} KB"
-            )
+        assert eval_mesh is not None, "Evaluated retained mesh returned None"
+        eval_mesh.calc_loop_triangles()
+        eval_tris = len(eval_mesh.loop_triangles)
     finally:
-        retained.hide_viewport = prev_retained_vp
+        eval_obj.to_mesh_clear()
+    assert eval_tris < raw_trunk_tris, (
+        f"RetainedDecimate was NOT applied on depsgraph eval: {eval_tris} >= {raw_trunk_tris}"
+    )
+    print(f"  [PASS] RetainedDecimate evaluated cleanly ({raw_trunk_tris}->{eval_tris} tris)")
 
     report = json.loads(json.dumps({
         "lod0_triangle_count": result.lod0_triangle_count,
@@ -473,28 +434,6 @@ def _test_solid_prop(
     albedo_attr.data.foreach_get("color", al_buf)
     rgb = al_buf.reshape((-1, 4))[:, :3]
     assert float(np.std(rgb)) > 0.10, f"Vertex colors not varied enough (std={np.std(rgb):.4f})"
-
-    # Export full-mesh bundle: MUST write .splimp ONLY (no .glb, retained_mesh_asset=None)
-    with tempfile.TemporaryDirectory(prefix="spim_prop_") as tmpdir:
-        glb_path, splimp_path, manifest = export_engine_bundle(
-            scene, bpy.context.view_layer, root, tmpdir, asset_name="SolidPropBundle"
-        )
-        assert glb_path is None, "Full-mesh SOLID_ASSET must not write a .glb"
-        assert not (Path(tmpdir) / "SolidPropBundle.glb").exists()
-        assert splimp_path.exists()
-        assert manifest["retained_mesh_asset"] is None
-        read_manifest, read_arrays = read_splimp(splimp_path)
-        assert read_manifest["retained_mesh_asset"] is None
-        assert [len(a) for a in read_arrays] == [2000, 600, 180]
-        unpacked = unpack_splimp_to_splat_cloud(read_arrays[0])
-        assert np.allclose(unpacked.ao, 1.0, atol=1e-3)
-        orig_yup = zup_to_yup_vectors(v_co)
-        assert np.allclose(read_manifest["bounds_min"], orig_yup.min(axis=0), atol=0.02)
-        assert np.allclose(read_manifest["bounds_max"], orig_yup.max(axis=0), atol=0.02)
-        print(
-            f"  [PASS] Full-mesh export: SPLIMP={splimp_path.stat().st_size / 1024:.2f} KB "
-            "(no .glb, retained_mesh_asset=null)"
-        )
 
     center = Vector(((l0_min + l0_max) * 0.5).tolist())
     diag = float(result.bbox_diagonal)

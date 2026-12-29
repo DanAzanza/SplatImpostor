@@ -31,14 +31,12 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from splat_impostor.blender.export_op import export_engine_bundle  # noqa: E402
 from splat_impostor.blender.operator import generate_splat_impostor_for_object  # noqa: E402
 from splat_impostor.core import (  # noqa: E402
     AssetPreset,
     SplatConfig,
     compose_contact_sheet,
     evaluate_visual_qa,
-    read_splimp,
 )
 
 SPLAT_BUDGETS = (2000, 600, 180)
@@ -474,33 +472,6 @@ def _render_to_array(scene: bpy.types.Scene, png_path: Path) -> np.ndarray:
     return _load_rgba_topdown(png_path)
 
 
-def _verify_splimp_roundtrip(
-    splimp_path: Path,
-    expected_counts: list[int],
-) -> bool:
-    rt_manifest, rt_arrays = read_splimp(splimp_path)
-    if rt_manifest.get("schema") != "splat_impostor/1.0":
-        raise ValueError(f"Unexpected schema: {rt_manifest.get('schema')}")
-    if len(rt_arrays) != len(expected_counts):
-        raise ValueError(f"LOD count mismatch: {len(rt_arrays)} vs {len(expected_counts)}")
-    for idx, (arr, exp_n) in enumerate(zip(rt_arrays, expected_counts)):
-        if len(arr) != exp_n:
-            raise ValueError(f"LOD{idx + 1} count mismatch: {len(arr)} vs {exp_n}")
-        if not bool(np.all(np.isfinite(arr["position"]))):
-            raise ValueError(f"LOD{idx + 1} has non-finite positions")
-        scales = arr["scale"].astype(np.float32)
-        if not bool(np.all(np.isfinite(scales))) or bool(np.any(scales <= 0.0)):
-            raise ValueError(f"LOD{idx + 1} has invalid scales")
-        parents = arr["parent_index"]
-        if idx < len(rt_arrays) - 1:
-            if int(np.max(parents)) >= len(rt_arrays[idx + 1]):
-                raise ValueError(f"LOD{idx + 1} parent_index out of bounds")
-        else:
-            if not bool(np.all(parents == 0xFFFF)):
-                raise ValueError("Coarsest LOD parent_index must be 0xFFFF")
-    return True
-
-
 def _run_single_asset(
     entry: FabAssetEntry,
     out_dir: Path,
@@ -552,13 +523,11 @@ def _run_single_asset(
 
     with tempfile.TemporaryDirectory(prefix="spim50_") as td:
         td_path = Path(td)
-        _glb_path, splimp_path, _manifest = export_engine_bundle(
-            scene, view_layer, root_obj, td_path, asset_name=entry.asset_key
+        compact_splat_kb = round(
+            sum(t.compact_bytes for t in pipe_res.telemetry) / 1024.0, 2
         )
-        splimp_kb = round(splimp_path.stat().st_size / 1024.0, 2)
-        roundtrip_ok = _verify_splimp_roundtrip(splimp_path, expected_counts)
         lod0_geo_kb = _export_geo_only_glb_kb(view_layer, lod0_obj, td_path / "lod0_geo.glb")
-        compression_ratio = round(lod0_geo_kb / max(splimp_kb, 1e-6), 2)
+        compact_ratio = round(lod0_geo_kb / max(compact_splat_kb, 1e-6), 2)
 
         # Render setup
         _set_world_strength(scene, 0.35)
@@ -653,14 +622,13 @@ def _run_single_asset(
         "tex_disk_kb": tex_disk_kb,
         "mesh_count_in_fbx": mesh_count_in_fbx,
         "status": "ok",
-        "roundtrip_ok": roundtrip_ok,
         "source_tris": pipe_res.lod0_triangle_count,
         "bbox_diag_m": round(pipe_res.bbox_diagonal, 3),
         "splat_counts": expected_counts,
         "gen_time_s": gen_time_s,
         "lod0_geo_kb": lod0_geo_kb,
-        "splimp_kb": splimp_kb,
-        "compression_ratio": compression_ratio,
+        "compact_splat_kb": compact_splat_kb,
+        "compact_ratio": compact_ratio,
         "bbox_dev_lod1_pct": bbox_dev_lod1,
         "bbox_dev_lod2_pct": bbox_dev_lod2,
         "iou_lod1": round(qa.iou_side_lod0_lod1, 4),
@@ -703,7 +671,7 @@ def _summarize_group(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "count": n,
         "mean_tris": round(float(np.mean([r["source_tris"] for r in rows])), 1),
         "median_gen_s": round(float(statistics.median([r["gen_time_s"] for r in rows])), 2),
-        "median_compression": round(float(statistics.median([r["compression_ratio"] for r in rows])), 2),
+        "median_compact_ratio": round(float(statistics.median([r["compact_ratio"] for r in rows])), 2),
         "median_iou_lod1": round(float(statistics.median([r["iou_lod1"] for r in rows])), 4),
         "median_iou_lod2": round(float(statistics.median([r["iou_lod2"] for r in rows])), 4),
         "median_iou_topdown": round(float(statistics.median([r["iou_topdown"] for r in rows])), 4),
@@ -848,8 +816,7 @@ def main() -> int:
                 f"({entry.preset.value[:5]}) | {row['source_tris']:>6} tris | "
                 f"{row['bbox_diag_m']:>5.2f}m | {row['gen_time_s']:>5.2f}s | "
                 f"IoU1={row['iou_lod1']:.3f} | PSNR1={row['psnr_lod1']:>5.2f}dB | "
-                f"LD={row['luma_delta_pct']:>5.1f}% | RL={row['relight_min_ratio']:>4.2f}x | "
-                f"RT={'OK' if row['roundtrip_ok'] else 'FAIL'}",
+                f"LD={row['luma_delta_pct']:>5.1f}% | RL={row['relight_min_ratio']:>4.2f}x",
                 flush=True,
             )
         except Exception as exc:
@@ -877,8 +844,8 @@ def main() -> int:
         "bbox_diag_m",
         "gen_time_s",
         "lod0_geo_kb",
-        "splimp_kb",
-        "compression_ratio",
+        "compact_splat_kb",
+        "compact_ratio",
         "bbox_dev_lod1_pct",
         "bbox_dev_lod2_pct",
         "iou_lod1",
@@ -894,7 +861,6 @@ def main() -> int:
     aggregate = {k: _stat_block([float(r[k]) for r in ok_rows]) for k in metric_keys}
     n_ok = len(ok_rows)
     pass_rates = {
-        "roundtrip_ok_pct": round(sum(1 for r in ok_rows if r["roundtrip_ok"]) / max(n_ok, 1) * 100.0, 1),
         "iou_lod1_ge_078_pct": round(sum(1 for r in ok_rows if r["iou_lod1"] >= 0.78) / max(n_ok, 1) * 100.0, 1),
         "iou_lod2_ge_068_pct": round(sum(1 for r in ok_rows if r["iou_lod2"] >= 0.68) / max(n_ok, 1) * 100.0, 1),
         "iou_topdown_ge_075_pct": round(sum(1 for r in ok_rows if r["iou_topdown"] >= 0.75) / max(n_ok, 1) * 100.0, 1),
@@ -943,7 +909,6 @@ def main() -> int:
             "total_selected": len(entries),
             "succeeded": len(ok_rows),
             "failed": len(fail_rows),
-            "roundtrip_passed": sum(1 for r in ok_rows if r["roundtrip_ok"]),
             "total_runtime_s": total_s,
             "mosaic_path": str(mosaic_path),
             "mosaic_tiles": mosaic_tiles,
@@ -961,7 +926,6 @@ def main() -> int:
     summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(
         f"\nDONE in {total_s:.1f}s | OK={len(ok_rows)}/{len(entries)} | "
-        f"Roundtrip={summary['meta']['roundtrip_passed']}/{len(ok_rows)} | "
         f"Mosaic={mosaic_tiles} tiles -> {mosaic_path}"
     )
     print(f"Summary written to {summary_path}")

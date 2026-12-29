@@ -34,7 +34,6 @@ for p in (str(SRC_DIR), str(TESTS_BLENDER_DIR)):
         sys.path.insert(0, p)
 
 import splat_impostor  # noqa: E402
-from splat_impostor.blender.export_op import export_engine_bundle  # noqa: E402
 from splat_impostor.blender.operator import generate_splat_impostor_for_object  # noqa: E402
 from splat_impostor.core import AssetPreset, SplatConfig, compose_contact_sheet  # noqa: E402
 
@@ -475,10 +474,9 @@ def _run_single_model_benchmark(
                 mesh_lod_full_kb.append(
                     _export_glb_bytes(view_layer, mlod, td_path / f"mlod{idx}_full.glb", True)
                 )
-            _, splimp_path, _ = export_engine_bundle(
-                scene, view_layer, root, td_path, asset_name=asset_id
+            compact_splat_kb = round(
+                sum(t.compact_bytes for t in pipe_res.telemetry) / 1024.0, 2
             )
-            splimp_kb = round(splimp_path.stat().st_size / 1024.0, 2)
 
         all_vis_objs = [lod0, *mesh_lods, *splat_objs]
         cam = bpy.data.objects.new("BenchCam", bpy.data.cameras.new("BenchCam"))
@@ -566,13 +564,13 @@ def _run_single_model_benchmark(
             "mesh_lod_geo_kb": mesh_lod_geo_kb,
             "mesh_lod_geo_sum_kb": round(sum(mesh_lod_geo_kb), 2),
             "mesh_lod_full_kb": mesh_lod_full_kb,
-            "splimp_all_lods_kb": splimp_kb,
+            "compact_splat_kb": compact_splat_kb,
             "distances": dist_metrics,
         }
         results.append(rec)
         print(
             f"  LOD0={lod0_tris:,} tris ({lod0_geo_kb:.1f}KB geo / {lod0_full_kb:.1f}KB full) | "
-            f"MeshLOD1-3 geo sum={sum(mesh_lod_geo_kb):.1f}KB | .splimp={splimp_kb:.2f}KB"
+            f"MeshLOD1-3 geo sum={sum(mesh_lod_geo_kb):.1f}KB | compact_splats={compact_splat_kb:.2f}KB"
         )
         m1 = dist_metrics["mid_lod1"]
         m2 = dist_metrics["far_lod2"]

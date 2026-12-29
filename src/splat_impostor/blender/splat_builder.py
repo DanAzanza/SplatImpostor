@@ -1,4 +1,4 @@
-"""Native Blender 5.3+ PointCloud GAUSSIAN_SPLAT builder & reader."""
+"""Native Blender 5.3+ PointCloud GAUSSIAN_SPLAT builder."""
 
 import bpy
 import numpy as np
@@ -33,7 +33,7 @@ def create_splat_pointcloud_object(
     radiance = np.empty((n, 4), dtype=np.float32)
     radiance[:, :3] = np.clip(cloud.albedo, 0.0, 1.0)
     # Boost Blender-internal render opacity for solid Cycles ray convergence;
-    # the custom "opacity" attribute (used by .splimp export) stays strictly in [0, 1].
+    # the custom "opacity" attribute stays strictly in [0, 1].
     radiance[:, 3] = np.clip(cloud.opacity, 0.0, 1.0) * np.float32(
         max(float(cycles_opacity_boost), 1.0)
     )
@@ -74,63 +74,3 @@ def create_splat_pointcloud_object(
         obj.visible_glossy = False
     collection.objects.link(obj)
     return obj
-
-
-def read_splat_cloud_from_pointcloud(obj: bpy.types.Object) -> SplatCloud:
-    """Read a SplatImpostor PointCloud object back into a pure-NumPy SplatCloud."""
-    if obj.type != "POINTCLOUD" or obj.data is None:
-        raise ValueError(f"Object '{obj.name}' is not a PointCloud")
-    pc = obj.data
-    n = len(pc.points)
-    if n == 0:
-        raise ValueError(f"PointCloud '{obj.name}' contains 0 points")
-
-    attrs = pc.attributes
-    for required in ("position", "scale", "rotation", "albedo", "canopy_normal", "ao", "opacity"):
-        if required not in attrs:
-            raise ValueError(f"PointCloud '{obj.name}' missing required attribute '{required}'")
-
-    positions = np.empty(n * 3, dtype=np.float32)
-    attrs["position"].data.foreach_get("vector", positions)
-    positions = positions.reshape((n, 3))
-
-    scales = np.empty(n * 3, dtype=np.float32)
-    attrs["scale"].data.foreach_get("vector", scales)
-    scales = scales.reshape((n, 3))
-
-    rotations = np.empty(n * 4, dtype=np.float32)
-    attrs["rotation"].data.foreach_get("value", rotations)
-    rotations = rotations.reshape((n, 4))
-
-    albedo_rgba = np.empty(n * 4, dtype=np.float32)
-    attrs["albedo"].data.foreach_get("color", albedo_rgba)
-    albedo = albedo_rgba.reshape((n, 4))[:, :3].copy()
-
-    normals = np.empty(n * 3, dtype=np.float32)
-    attrs["canopy_normal"].data.foreach_get("vector", normals)
-    normals = normals.reshape((n, 3))
-
-    ao = np.empty(n, dtype=np.float32)
-    attrs["ao"].data.foreach_get("value", ao)
-
-    opacity = np.empty(n, dtype=np.float32)
-    attrs["opacity"].data.foreach_get("value", opacity)
-
-    parent_indices = None
-    if "parent_index" in attrs:
-        pbuf = np.empty(n, dtype=np.int32)
-        attrs["parent_index"].data.foreach_get("value", pbuf)
-        parent_indices = pbuf
-
-    return SplatCloud(
-        positions=positions,
-        scales=scales,
-        raw_scales=scales.copy(),
-        rotations=rotations,
-        albedo=albedo,
-        canopy_normals=normals,
-        ao=ao,
-        opacity=opacity,
-        weights=np.ones(n, dtype=np.float32),
-        parent_indices=parent_indices,
-    )

@@ -9,7 +9,7 @@ from numpy.typing import NDArray
 
 from .models import LodTelemetry, PipelineResult, SplatCloud
 
-# Exact `.splimp` binary record stride (bytes per splat, no SH):
+# Compact packed splat memory estimate (bytes per splat, no SH):
 #   position:       3 x float32 = 12 B
 #   albedo_opacity: 4 x uint8   =  4 B
 #   scale:          3 x float16 =  6 B

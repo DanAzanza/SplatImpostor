@@ -184,18 +184,6 @@ class SplatImpostorSettings(bpy.types.PropertyGroup):
     retained_decimate_ratio: bpy.props.FloatProperty(
         name="Retained Decimate", default=1.0, min=0.05, max=1.0
     )
-    export_directory: bpy.props.StringProperty(
-        name="Export Folder",
-        description="Output directory for <asset>.splimp and optional <asset>.glb",
-        subtype="DIR_PATH",
-        default="",
-        options={"PATH_SUPPORTS_BLEND_RELATIVE"},
-    )
-    export_asset_name: bpy.props.StringProperty(
-        name="Asset Name",
-        description="Optional base filename for the exported bundle",
-        default="",
-    )
     telemetry_summary_json: bpy.props.StringProperty(default="")
 
 

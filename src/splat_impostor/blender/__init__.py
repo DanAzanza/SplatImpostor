@@ -2,7 +2,6 @@
 
 import bpy
 
-from .export_op import SPLAT_IMPOSTOR_OT_export_bundle
 from .operator import (
     SPLAT_IMPOSTOR_OT_bind_camera,
     SPLAT_IMPOSTOR_OT_generate,
@@ -18,7 +17,6 @@ _CLASSES = (
     SPLAT_IMPOSTOR_OT_refresh_materials,
     SPLAT_IMPOSTOR_OT_generate,
     SPLAT_IMPOSTOR_OT_bind_camera,
-    SPLAT_IMPOSTOR_OT_export_bundle,
     SPLAT_IMPOSTOR_PT_main,
 )
 

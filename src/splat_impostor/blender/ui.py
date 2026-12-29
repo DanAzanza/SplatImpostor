@@ -66,12 +66,6 @@ class SPLAT_IMPOSTOR_PT_main(bpy.types.Panel):
         layout.operator("splat_impostor.generate", icon="POINTCLOUD_DATA")
         layout.operator("splat_impostor.bind_camera", icon="CAMERA_DATA")
 
-        exp_box = layout.box()
-        exp_box.label(text="Engine Export (.glb + .splimp)", icon="EXPORT")
-        exp_box.prop(settings, "export_directory")
-        exp_box.prop(settings, "export_asset_name")
-        exp_box.operator("splat_impostor.export_bundle", icon="EXPORT")
-
         if settings.telemetry_summary_json:
             try:
                 report = json.loads(settings.telemetry_summary_json)

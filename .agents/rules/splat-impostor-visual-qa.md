@@ -6,7 +6,7 @@ description: Dual-Verification Visual-QA & Parameter-Tuning rules for SplatImpos
 # Rule: Visual-QA & Parameter-Tuning für SplatImpostor
 
 ## Geltungsbereich
-Greift nach jeder Änderung an Sampling, Clustering, PCA-Ellipsoid-Fitting, Kovarianz-Merging, Normal-Modi (`SURFACE` / `CANOPY_RADIAL`), AO (`NONE` / `RADIAL_SHELL`), dem Relighting-Shader oder dem `.splimp`-Exporter – und zwingend vor Abschluss eines Tasks.
+Greift nach jeder Änderung an Sampling, Clustering, PCA-Ellipsoid-Fitting, Kovarianz-Merging, Normal-Modi (`SURFACE` / `CANOPY_RADIAL`), AO (`NONE` / `RADIAL_SHELL`) oder dem Relighting-Shader – und zwingend vor Abschluss eines Tasks.
 
 ## Grundprinzip: Dual-Verification (Keine subjektiven Urteile)
 Ein einfaches „sieht gut aus“ ist unzulässig. Jede Prüfung kombiniert:
